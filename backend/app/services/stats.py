@@ -5,6 +5,8 @@ Every query below operates on the same filter conditions as the events list.
 estimated, sampled, or extrapolated.
 """
 
+import json
+import time
 from datetime import datetime, timezone
 
 from sqlalchemy import and_, case, func, or_, select
@@ -27,7 +29,31 @@ def _count_where(db: Session, conditions: list, *extra) -> int:
     return int(db.scalar(stmt) or 0)
 
 
+# Aggregates rescan the filtered set ~7 times; a 30s in-process cache per
+# (database, filters) turns dashboard polling into one scan per window.
+# shortcut: in-process cache, <when to upgrade>: shared cache/Redis once the
+# API runs as more than one instance (stale window stays bounded by the TTL).
+_STATS_CACHE: dict[tuple[int, str], tuple[float, StatsOut]] = {}
+_STATS_TTL_SECONDS = 30.0
+
+
 def compute_stats(db: Session, filters: EventFilters) -> StatsOut:
+    key = (
+        id(db.get_bind()),
+        json.dumps(filters.as_dict(), sort_keys=True, default=str),
+    )
+    now = time.monotonic()
+    hit = _STATS_CACHE.get(key)
+    if hit is not None and now - hit[0] < _STATS_TTL_SECONDS:
+        return hit[1]
+    result = _compute_stats_uncached(db, filters)
+    if len(_STATS_CACHE) >= 128:
+        _STATS_CACHE.clear()
+    _STATS_CACHE[key] = (now, result)
+    return result
+
+
+def _compute_stats_uncached(db: Session, filters: EventFilters) -> StatsOut:
     conditions = build_event_conditions(filters)
 
     total = _count_where(db, conditions)

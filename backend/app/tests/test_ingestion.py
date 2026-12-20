@@ -27,12 +27,12 @@ def source(session: Session):
 
 
 def payload_for(now: datetime = NOW, **overrides) -> dict:
-    payload = event_payload(
-        event_id="EVT-INGEST-1",
-        event_timestamp=now - timedelta(hours=1),
-        **overrides,
-    )
-    return payload
+    kwargs = {
+        "event_id": "EVT-INGEST-1",
+        "event_timestamp": now - timedelta(hours=1),
+    }
+    kwargs.update(overrides)
+    return event_payload(**kwargs)
 
 
 def test_ingestion_preserves_and_normalizes_fields(

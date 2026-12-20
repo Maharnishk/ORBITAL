@@ -24,11 +24,11 @@ class GeoLocation(StrictModel):
         cleaned = value.strip()
         return cleaned or None
 
-    @field_validator("country_code")
+    @field_validator("country_code", mode="before")
     @classmethod
     def _normalize_country(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
+        if value is None or not isinstance(value, str):
+            return value
         cleaned = value.strip().upper()
         if len(cleaned) != 2 or not cleaned.isalpha():
             raise ValueError("country_code must be two letters")

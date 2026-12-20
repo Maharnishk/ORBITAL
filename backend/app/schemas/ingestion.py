@@ -84,11 +84,11 @@ class EventIngest(StrictModel):
         cleaned = value.strip()
         return cleaned or None
 
-    @field_validator("asn")
+    @field_validator("asn", mode="before")
     @classmethod
     def _normalize_asn(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
+        if value is None or not isinstance(value, str):
+            return value
         return value.strip().upper()
 
     @field_validator("protocol")
@@ -115,9 +115,11 @@ class EventIngest(StrictModel):
     @classmethod
     def _source_metadata_is_json(cls, value: dict[str, Any]) -> dict[str, Any]:
         try:
-            json.dumps(value, allow_nan=False)
+            encoded = json.dumps(value, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise ValueError("source_metadata must be JSON-serializable") from exc
+        if len(encoded) > 16_384:
+            raise ValueError("source_metadata must serialize to at most 16384 bytes")
         return value
 
     @model_validator(mode="after")

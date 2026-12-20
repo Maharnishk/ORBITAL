@@ -119,6 +119,8 @@ def test_security_headers_and_no_store_on_api_responses(client) -> None:
     assert response.headers["X-Frame-Options"] == "DENY"
     assert response.headers["Referrer-Policy"] == "no-referrer"
     assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Content-Security-Policy"].startswith("default-src 'none'")
+    assert "max-age=31536000" in response.headers["Strict-Transport-Security"]
 
 
 def test_database_failure_returns_structured_503_without_leaking(client) -> None:
@@ -145,6 +147,92 @@ def test_database_failure_returns_structured_503_without_leaking(client) -> None
     assert "hunter2" not in response.text
     assert "secret-db" not in response.text
     assert "X-Request-ID" in response.headers
+
+
+def test_production_rejects_development_database_credentials() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(
+            environment="production",
+            database_url=(
+                "postgresql+psycopg://orbital:orbital_dev_only@localhost:5432/orbital"
+            ),
+        )
+
+
+def test_production_disables_docs_and_rate_limit_returns_429(monkeypatch) -> None:
+    import app.main as main_module
+    from app.core.config import Settings
+
+    dev_settings = Settings(environment="development", rate_limit_per_minute=2)
+    monkeypatch.setattr(main_module, "get_settings", lambda: dev_settings)
+    limited_client = TestClient(main_module.create_app(), raise_server_exceptions=False)
+    statuses = [limited_client.get("/api/v1/sources").status_code for _ in range(3)]
+    assert statuses[2] == 429
+    assert statuses[0] != 429 and statuses[1] != 429
+
+    prod_settings = Settings(
+        environment="production",
+        database_url="postgresql+psycopg://orbital:real-password@db:5432/orbital",
+        cors_origins="https://example.com",
+    )
+    monkeypatch.setattr(main_module, "get_settings", lambda: prod_settings)
+    prod_client = TestClient(main_module.create_app(), raise_server_exceptions=False)
+    assert prod_client.get("/openapi.json").status_code == 404
+    assert prod_client.get("/docs").status_code == 404
+
+
+def test_rate_limit_trusts_proxy_headers_only_when_enabled(monkeypatch) -> None:
+    import app.main as main_module
+    from app.core.config import Settings
+
+    settings = Settings(
+        environment="development", rate_limit_per_minute=2, trust_proxy_headers=True
+    )
+    monkeypatch.setattr(main_module, "get_settings", lambda: settings)
+    client = TestClient(main_module.create_app(), raise_server_exceptions=False)
+    for ip in ("203.0.113.1", "203.0.113.2", "203.0.113.3"):
+        assert (
+            client.get(
+                "/api/v1/sources", headers={"X-Forwarded-For": ip}
+            ).status_code
+            != 429
+        )
+    # Third hit from the first IP crosses its own bucket limit.
+    client.get("/api/v1/sources", headers={"X-Forwarded-For": "203.0.113.1"})
+    assert (
+        client.get(
+            "/api/v1/sources", headers={"X-Forwarded-For": "203.0.113.1"}
+        ).status_code
+        == 429
+    )
+
+
+def test_ingestion_caps_metadata_and_normalizes_asn_and_country() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from app.schemas.ingestion import EventIngest
+    from app.tests.helpers import event_payload
+
+    payload = event_payload(event_id="EVT-NEW-1")
+    payload["asn"] = " as12345 "
+    payload["location"] = {
+        "latitude": 1.0,
+        "longitude": 2.0,
+        "country_code": " us ",
+    }
+    record = EventIngest.model_validate(payload)
+    assert record.asn == "AS12345"
+    assert record.location.country_code == "US"
+
+    payload["source_metadata"] = {"blob": "x" * 20_000}
+    with pytest.raises(ValidationError):
+        EventIngest.model_validate(payload)
 
 
 def test_openapi_documents_required_endpoints(client) -> None:

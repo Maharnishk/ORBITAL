@@ -31,7 +31,7 @@ def list_events(
     db: Annotated[Session, Depends(get_db)],
     filters: Annotated[EventFilters, Depends(get_event_filters)],
     page: Annotated[
-        int, Query(ge=1, le=100_000, description="1-based page number (max 100000).")
+        int, Query(ge=1, le=1_000, description="1-based page number (max 1000).")
     ] = 1,
     page_size: Annotated[
         int, Query(ge=1, le=100, description="Page size (1-100).")

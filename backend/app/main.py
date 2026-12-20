@@ -30,6 +30,8 @@ _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 }
 
 DESCRIPTION = """
@@ -51,14 +53,18 @@ def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
 
+    is_production = settings.environment == "production"
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
         description=DESCRIPTION.strip(),
-        docs_url="/docs",
+        docs_url=None if is_production else "/docs",
         redoc_url=None,
-        openapi_url="/openapi.json",
+        openapi_url=None if is_production else "/openapi.json",
     )
+
+    # Fixed-window per-IP counters for /api/ (see Settings.rate_limit_per_minute).
+    rate_buckets: dict[tuple[str, int], int] = {}
 
     register_exception_handlers(app)
 
@@ -73,7 +79,35 @@ def create_app() -> FastAPI:
         request.state.request_id = request_id
         started = time.perf_counter()
         try:
-            response = await call_next(request)
+            if (
+                settings.environment != "test"
+                and request.url.path.startswith("/api/")
+            ):
+                window = int(time.time() // 60)
+                if len(rate_buckets) > 10000:
+                    rate_buckets.clear()
+                client_ip = request.client.host if request.client else "unknown"
+                if settings.trust_proxy_headers:
+                    forwarded = request.headers.get("X-Forwarded-For", "")
+                    first_hop = forwarded.split(",")[0].strip()
+                    if first_hop:
+                        client_ip = first_hop
+                key = (client_ip, window)
+                rate_buckets[key] = rate_buckets.get(key, 0) + 1
+                if rate_buckets[key] > settings.rate_limit_per_minute:
+                    response = JSONResponse(
+                        {
+                            "error": {
+                                "code": "rate_limited",
+                                "message": "Too many requests. Please retry later.",
+                            }
+                        },
+                        status_code=429,
+                    )
+                else:
+                    response = await call_next(request)
+            else:
+                response = await call_next(request)
         except Exception:
             # Catch here rather than in the outer ServerErrorMiddleware so
             # security headers, Cache-Control, and CORS still wrap 500s.

@@ -35,57 +35,25 @@ class FutureEventError(ValueError):
     """Raised when an event timestamp is unreasonably far in the future."""
 
 
-def _location_fields(location: GeoLocation | None) -> dict[str, Any]:
+def _location_fields(
+    location: GeoLocation | None, prefix: str = "", *, missing_source: Any = "unknown"
+) -> dict[str, Any]:
+    # Model column names: primary uses location_*, src/dst use bare country_code.
+    country_key = f"{prefix}country_code" if prefix else "location_country_code"
     if location is None:
         return {
-            "latitude": None,
-            "longitude": None,
-            "location_label": None,
-            "location_country_code": None,
-            "location_source": "unknown",
+            f"{prefix}latitude": None,
+            f"{prefix}longitude": None,
+            f"{prefix}location_label": None,
+            country_key: None,
+            f"{prefix}location_source": missing_source,
         }
     return {
-        "latitude": location.latitude,
-        "longitude": location.longitude,
-        "location_label": location.label,
-        "location_country_code": location.country_code,
-        "location_source": location.location_source,
-    }
-
-
-def _src_location_fields(location: GeoLocation | None) -> dict[str, Any]:
-    if location is None:
-        return {
-            "src_latitude": None,
-            "src_longitude": None,
-            "src_location_label": None,
-            "src_country_code": None,
-            "src_location_source": None,
-        }
-    return {
-        "src_latitude": location.latitude,
-        "src_longitude": location.longitude,
-        "src_location_label": location.label,
-        "src_country_code": location.country_code,
-        "src_location_source": location.location_source,
-    }
-
-
-def _dst_location_fields(location: GeoLocation | None) -> dict[str, Any]:
-    if location is None:
-        return {
-            "dst_latitude": None,
-            "dst_longitude": None,
-            "dst_location_label": None,
-            "dst_country_code": None,
-            "dst_location_source": None,
-        }
-    return {
-        "dst_latitude": location.latitude,
-        "dst_longitude": location.longitude,
-        "dst_location_label": location.label,
-        "dst_country_code": location.country_code,
-        "dst_location_source": location.location_source,
+        f"{prefix}latitude": location.latitude,
+        f"{prefix}longitude": location.longitude,
+        f"{prefix}location_label": location.label,
+        country_key: location.country_code,
+        f"{prefix}location_source": location.location_source,
     }
 
 
@@ -127,8 +95,8 @@ def build_event(
         collection_method=record.collection_method,
         source_metadata=record.source_metadata,
         **_location_fields(record.location),
-        **_src_location_fields(record.src_location),
-        **_dst_location_fields(record.dst_location),
+        **_location_fields(record.src_location, "src_", missing_source=None),
+        **_location_fields(record.dst_location, "dst_", missing_source=None),
     )
 
 

@@ -8,7 +8,7 @@ exposed to the frontend via NEXT_PUBLIC_API_BASE_URL.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,6 +35,26 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     api_v1_prefix: str = "/api/v1"
+
+    # Per-client-IP fixed-window limit for /api/ requests (skipped in tests).
+    # shortcut: in-process counter, <when to upgrade>: move to a shared store
+    # (e.g. Redis) once more than one API instance serves traffic.
+    rate_limit_per_minute: int = 300
+
+    # Only enable behind a reverse proxy that strips/sets X-Forwarded-For;
+    # trusting it from direct clients would let callers spoof their bucket.
+    trust_proxy_headers: bool = False
+
+    @model_validator(mode="after")
+    def _reject_dev_defaults_in_production(self) -> "Settings":
+        if self.environment == "production" and "orbital_dev_only" in self.database_url:
+            raise ValueError(
+                "production DATABASE_URL must not use the development default "
+                "credentials; set a real DATABASE_URL in the environment"
+            )
+        if self.rate_limit_per_minute < 1:
+            raise ValueError("rate_limit_per_minute must be at least 1")
+        return self
 
     @field_validator("log_level")
     @classmethod

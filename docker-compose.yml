@@ -27,7 +27,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-orbital}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orbital_dev_only}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env (see .env.example)}
       POSTGRES_DB: ${POSTGRES_DB:-orbital}
     # Loopback only: the database is not exposed to the local network.
     ports:
@@ -47,13 +47,13 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     environment:
-      ENVIRONMENT: development
+      ENVIRONMENT: ${ENVIRONMENT:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       # Inside the compose network the database host is the `db` service.
       # This deliberately overrides a host-oriented DATABASE_URL from .env.
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-orbital}:${POSTGRES_PASSWORD:-orbital_dev_only}@db:5432/${POSTGRES_DB:-orbital}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-orbital}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env (see .env.example)}@db:5432/${POSTGRES_DB:-orbital}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
-      SEED_SIMULATION: ${SEED_SIMULATION:-1}
+      SEED_SIMULATION: ${SEED_SIMULATION:-0}
       SEED_COUNT: ${SEED_COUNT:-72}
     # Development startup only. `docker compose run --rm api <command>`
     # replaces this command, so manual alembic/seed commands have no hidden
@@ -61,7 +61,7 @@ services:
     command:
       - sh
       - -c
-      - 'alembic upgrade head && if [ "$${SEED_SIMULATION:-1}" = "1" ]; then python -m app.seed --count "$${SEED_COUNT:-72}"; fi && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log'
+      - 'alembic upgrade head && if [ "$${SEED_SIMULATION:-0}" = "1" ]; then python -m app.seed --count "$${SEED_COUNT:-72}"; fi && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log'
     # Loopback only; the dashboard runs in the browser on the host.
     ports:
       - "127.0.0.1:8000:8000"
@@ -81,20 +81,18 @@ services:
       retries: 6
       start_period: 15s
 
-  # Optional development server for the Next.js dashboard. Hot reload uses
-  # polling because file events from Windows bind mounts are unreliable.
-  # The browser reaches the API through the host-published port, so
-  # NEXT_PUBLIC_API_BASE_URL must be a host URL (not http://api:8000).
+  # Optional production server for the Next.js dashboard (profile-gated).
+  # NEXT_PUBLIC_API_BASE_URL is baked in at build time, so set the real
+  # browser-facing API origin in .env before building; the browser reaches
+  # the API through the host-published port (not http://api:8000).
   frontend:
     profiles: ["frontend"]
     image: node:22-alpine
     working_dir: /app
-    command: sh -c "npm ci && npm run dev -- -H 0.0.0.0"
+    command: sh -c "npm ci && npm run build && npm run start -- -H 0.0.0.0 -p 3000"
     environment:
       NEXT_TELEMETRY_DISABLED: "1"
-      WATCHPACK_POLLING: "true"
-      CHOKIDAR_USEPOLLING: "true"
-      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:?NEXT_PUBLIC_API_BASE_URL must be set in .env (see .env.example)}
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
