@@ -143,6 +143,36 @@ def test_future_event_is_rejected(session: Session, source) -> None:
         IngestionService(session, clock=lambda: NOW).ingest(payload)
 
 
+def test_future_seen_timestamps_are_rejected(session: Session, source) -> None:
+    payload = payload_for()
+    future = (NOW + timedelta(hours=1)).isoformat()
+    payload["first_seen"] = future
+    payload["last_seen"] = future
+    with pytest.raises(FutureEventError, match="first_seen"):
+        IngestionService(session, clock=lambda: NOW).ingest(payload)
+    payload["first_seen"] = payload["event_timestamp"]
+    with pytest.raises(FutureEventError, match="last_seen"):
+        IngestionService(session, clock=lambda: NOW).ingest(payload)
+
+
+def test_url_path_case_is_not_collapsed_as_duplicate(session: Session, source) -> None:
+    service = IngestionService(session, clock=lambda: NOW)
+    first = service.ingest(
+        payload_for(indicator="https://example.com/Path", indicator_type="url")
+    )
+    second = service.ingest(
+        payload_for(
+            indicator="https://example.com/path",
+            indicator_type="url",
+            event_id="EVT-INGEST-LOWER",
+            source_reference="REF-LOWER",
+        )
+    )
+    assert first.status.value == "created"
+    assert second.status.value == "created"
+    assert session.scalar(select(func.count(ThreatEvent.event_id))) == 2
+
+
 def test_malformed_payload_is_rejected_before_insert(
     session: Session, source
 ) -> None:

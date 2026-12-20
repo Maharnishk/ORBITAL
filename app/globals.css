@@ -8,6 +8,7 @@
   --panel: #111512;
   --elevated: #171c18;
   --border: #292f2a;
+  --border-strong: #5f675f;
   --primary: #e6e9e3;
   --secondary: #929a91;
   --phosphor: #b7f397;
@@ -54,6 +55,7 @@ textarea:focus-visible,
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

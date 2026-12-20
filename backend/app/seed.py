@@ -47,6 +47,10 @@ DEFAULT_COUNT = 72
 MAX_COUNT = 500
 
 
+class SeedConflictError(ValueError):
+    """Raised when a simulation upsert would overwrite a non-simulation event."""
+
+
 @dataclass(frozen=True)
 class SimulatedRecord:
     record: EventIngest
@@ -399,15 +403,8 @@ def build_simulated_records(
 
 def upsert_sources(db: Session) -> None:
     for definition in SOURCE_DEFS:
-        source = db.get(Source, definition["id"])
-        if source is None:
-            source = Source(id=definition["id"])
-            db.add(source)
-        source.name = definition["name"]
-        source.kind = definition["kind"]
-        source.reliability = definition["reliability"]
-        source.trust_score = definition["trust_score"]
-        source.url = definition["url"]
+        if db.get(Source, definition["id"]) is None:
+            db.add(Source(**definition))
     db.flush()
 
 
@@ -434,6 +431,10 @@ def upsert_events(db: Session, records: list[SimulatedRecord]) -> tuple[int, int
         if existing is None:
             db.add(event)
             created += 1
+        elif existing.data_origin is not DataOrigin.simulation:
+            raise SeedConflictError(
+                f"Refusing to overwrite non-simulation event {event_id!r}."
+            )
         else:
             # Update in place so reruns do not duplicate rows.
             for column in ThreatEvent.__table__.columns:
@@ -538,6 +539,9 @@ def main(argv: list[str] | None = None) -> int:
                     ThreatEvent.event_id.not_in(generated_ids),
                 )
             )
+    except SeedConflictError as exc:
+        print(f"Seed refused: {exc}", file=sys.stderr)
+        return 1
     except SQLAlchemyError as exc:
         print(
             "Database error while seeding. Check DATABASE_URL and run "

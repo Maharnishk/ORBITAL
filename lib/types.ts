@@ -61,6 +61,7 @@ export interface ThreatEvent {
   /** When ORBITAL ingested the record. ISO 8601 UTC. */
   ingestedAt: string;
   confidence: number | null; // 0-100 or null when unavailable
+  primaryGeo: GeoPoint | null;
   srcGeo: GeoPoint | null;
   dstGeo: GeoPoint | null;
   asn: string | null;
@@ -88,6 +89,16 @@ export interface FilterState {
 }
 
 export const SEVERITIES: Severity[] = ['info', 'low', 'medium', 'high', 'critical'];
+
+export const SEVERITY_COLORS: Record<Severity, string> = {
+  info: '#929A91',
+  low: '#B7F397',
+  medium: '#E6B566',
+  high: '#E8934A',
+  critical: '#E77C72',
+};
+
+export type EventSort = 'newest' | 'oldest' | 'severity';
 
 export const SEVERITY_LABELS: Record<Severity, string> = {
   critical: 'Critical',

@@ -147,7 +147,8 @@ def test_detail_and_not_found(client, seeded_data) -> None:
     missing = client.get("/api/v1/events/EVT-DOES-NOT-EXIST")
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "event_not_found"
-    assert "EVT-DOES-NOT-EXIST" in missing.json()["error"]["message"]
+    assert missing.json()["error"]["message"]
+    assert "EVT-DOES-NOT-EXIST" not in missing.text
 
 
 @pytest.mark.parametrize(

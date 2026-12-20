@@ -1,11 +1,7 @@
 """Shared Pydantic schema helpers."""
 
-from datetime import datetime
-from typing import Any
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-from app.core.normalization import as_utc
 from app.models.enums import LocationSource
 
 
@@ -37,21 +33,3 @@ class GeoLocation(StrictModel):
         if len(cleaned) != 2 or not cleaned.isalpha():
             raise ValueError("country_code must be two letters")
         return cleaned
-
-    @model_validator(mode="after")
-    def _coordinates_are_present(self) -> "GeoLocation":
-        # Fields are required, so this validator mostly documents intent and
-        # guards future changes.
-        if self.latitude is None or self.longitude is None:
-            raise ValueError("latitude and longitude are both required")
-        return self
-
-
-def utc_timestamp(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    return as_utc(value)
-
-
-def json_safe(value: Any) -> Any:
-    return value

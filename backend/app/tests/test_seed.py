@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -10,7 +11,14 @@ import app.seed as seed_module
 from app.models.enums import DataOrigin, VerificationStatus
 from app.models.event import ThreatEvent
 from app.models.source import Source
-from app.seed import build_simulated_records, upsert_events, upsert_sources
+from app.seed import (
+    SeedConflictError,
+    build_simulated_records,
+    upsert_events,
+    upsert_sources,
+)
+from app.services.ingestion import IngestionService
+from app.tests.helpers import add_source, event_payload
 
 ANCHOR = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
 NOW = ANCHOR + timedelta(minutes=15)
@@ -61,6 +69,50 @@ def test_seed_upsert_is_idempotent(session: Session) -> None:
     session.commit()
     assert (created, updated) == (0, 5)
     assert session.scalar(select(func.count(ThreatEvent.event_id))) == 5
+
+
+def test_seed_does_not_overwrite_existing_source_metadata(session: Session) -> None:
+    add_source(
+        session,
+        {
+            "id": "meridian-honeynet",
+            "name": "Operator Edited Source",
+            "kind": "honeypot",
+            "reliability": "A",
+            "trust_score": 42,
+        },
+    )
+    upsert_sources(session)
+    session.commit()
+    stored = session.get(Source, "meridian-honeynet")
+    assert stored is not None
+    assert stored.name == "Operator Edited Source"
+    assert stored.trust_score == 42
+    assert session.scalar(select(func.count(Source.id))) == 5
+
+
+def test_seed_refuses_to_overwrite_non_simulation_event(session: Session) -> None:
+    records = build_simulated_records(ANCHOR, count=1, seed=7, now=NOW)
+    record = records[0].record
+    upsert_sources(session)
+    IngestionService(session, clock=lambda: NOW).ingest(
+        event_payload(
+            event_id=record.event_id,
+            source_id=record.source_id,
+            event_timestamp=NOW - timedelta(hours=1),
+            data_origin=DataOrigin.observed,
+        )
+    )
+    original = session.get(ThreatEvent, record.event_id)
+    assert original is not None and original.data_origin is DataOrigin.observed
+
+    with pytest.raises(SeedConflictError, match="non-simulation"):
+        upsert_events(session, records)
+    session.rollback()
+    stored = session.get(ThreatEvent, record.event_id)
+    assert stored is not None
+    assert stored.data_origin is DataOrigin.observed
+    assert stored.indicator == original.indicator
 
 
 def test_seed_command_run_and_reset(engine, monkeypatch, capsys) -> None:

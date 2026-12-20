@@ -1,33 +1,23 @@
 'use client';
-import type { ThreatEvent, ThreatSource } from '@/lib/types';
-import { SEVERITY_LABELS } from '@/lib/types';
+import type { EventSort, ThreatEvent, ThreatSource } from '@/lib/types';
+import { SEVERITY_COLORS, SEVERITY_LABELS } from '@/lib/types';
 import { formatUtc, timeAgo } from '@/lib/utils';
 import { ChevronLeft, ChevronRight, Inbox } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-const DOT: Record<string, string> = {
-  info: '#929A91',
-  low: '#B7F397',
-  medium: '#E6B566',
-  high: '#E8934A',
-  critical: '#E77C72',
-};
-
-const SEV_RANK: Record<string, number> = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
-
-type SortKey = 'newest' | 'oldest' | 'severity';
-
 const PAGE_SIZE = 25;
 
 interface Props {
+  /** Already ordered by the caller so the inspector walks the same order. */
   events: ThreatEvent[];
   sources: ThreatSource[];
   selectedId: string | null;
   onSelect: (id: string) => void;
+  sort: EventSort;
+  onSortChange: (sort: EventSort) => void;
 }
 
-export default function EventStream({ events, sources, selectedId, onSelect }: Props) {
-  const [sort, setSort] = useState<SortKey>('newest');
+export default function EventStream({ events, sources, selectedId, onSelect, sort, onSortChange }: Props) {
   const [page, setPage] = useState(0);
   const itemRefs = useRef(new Map<string, HTMLLIElement>());
   const sourceNames = useMemo(
@@ -35,32 +25,19 @@ export default function EventStream({ events, sources, selectedId, onSelect }: P
     [sources]
   );
 
-  const sorted = useMemo(() => {
-    const arr = [...events];
-    if (sort === 'newest') arr.sort((a, b) => +new Date(b.timestamp) - +new Date(a.timestamp));
-    else if (sort === 'oldest') arr.sort((a, b) => +new Date(a.timestamp) - +new Date(b.timestamp));
-    else arr.sort((a, b) => SEV_RANK[b.severity] - SEV_RANK[a.severity] || +new Date(b.timestamp) - +new Date(a.timestamp));
-    return arr;
-  }, [events, sort]);
-
-  const pageCount = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+  const pageCount = Math.max(1, Math.ceil(events.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
-  const visible = sorted.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
-
-  // Reset to first page whenever the result set or sort changes.
-  useEffect(() => {
-    setPage(0);
-  }, [events, sort]);
+  const visible = events.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
 
   // Keep the list on the page that contains the selected event. This is what
-  // makes globe-marker / timeline selection visibly synchronize with the list.
+  // makes globe-marker / timeline / inspector selection visibly synchronize.
   useEffect(() => {
     if (!selectedId) return;
-    const index = sorted.findIndex((e) => e.id === selectedId);
+    const index = events.findIndex((e) => e.id === selectedId);
     if (index < 0) return;
     const targetPage = Math.floor(index / PAGE_SIZE);
     setPage((current) => (current === targetPage ? current : targetPage));
-  }, [selectedId, sorted]);
+  }, [selectedId, events]);
 
   // Scroll the selected event into view (covers globe-marker → list selection).
   useEffect(() => {
@@ -82,9 +59,9 @@ export default function EventStream({ events, sources, selectedId, onSelect }: P
             Sort{' '}
             <select
               value={sort}
-              onChange={(e) => setSort(e.target.value as SortKey)}
+              onChange={(e) => onSortChange(e.target.value as EventSort)}
               aria-label="Sort events"
-              className="focus-ring ml-1 rounded border border-border bg-elevated px-1.5 py-1 font-mono text-[11px] text-primary"
+              className="focus-ring ml-1 rounded border border-strong bg-elevated px-1.5 py-1 font-mono text-[11px] text-primary"
             >
               <option value="newest">Newest</option>
               <option value="oldest">Oldest</option>
@@ -92,20 +69,20 @@ export default function EventStream({ events, sources, selectedId, onSelect }: P
             </select>
           </label>
           <span className="text-[10px] font-mono text-secondary tabular-nums" aria-live="polite">
-            {sorted.length === 0 ? '0 events' : `${safePage * PAGE_SIZE + 1}–${safePage * PAGE_SIZE + visible.length} of ${sorted.length}`}
+            {events.length === 0 ? '0 events' : `${safePage * PAGE_SIZE + 1}–${safePage * PAGE_SIZE + visible.length} of ${events.length}`}
           </span>
         </div>
       </div>
 
-      {sorted.length === 0 ? (
+      {events.length === 0 ? (
         <div className="px-4 py-10 text-center">
           <Inbox size={20} className="mx-auto text-secondary" />
           <p className="mt-2 text-[13px] font-medium">No events match these filters</p>
-          <p className="mt-1 text-[12px] text-secondary">Widen the time range or re-enable a severity, type, or source. Nothing is hidden — the list only shows records that match.</p>
+          <p className="mt-1 text-[12px] text-secondary">Widen the time range or re-enable a severity, type, or source. The list only shows loaded records that match these filters.</p>
         </div>
       ) : (
         <>
-          <ol className="overflow-y-auto divide-y divide-border/70 max-h-[560px] lg:max-h-[640px]" tabIndex={0} aria-label="Scrollable event list">
+          <ol className="overflow-y-auto divide-y divide-border/70 max-h-[520px] lg:max-h-[640px]" tabIndex={0} aria-label="Scrollable event list">
             {visible.map((e) => {
               const sel = e.id === selectedId;
               return (
@@ -124,24 +101,23 @@ export default function EventStream({ events, sources, selectedId, onSelect }: P
                       sel ? 'bg-phosphor/[0.07] border-l-2 border-l-phosphor' : 'border-l-2 border-l-transparent hover:bg-elevated/70'
                     }`}
                   >
-                    <span className="mt-1.5 w-2 h-2 rounded-full shrink-0" style={{ background: DOT[e.severity] }} aria-hidden />
+                    <span className="mt-1.5 w-2 h-2 rounded-full shrink-0" style={{ background: SEVERITY_COLORS[e.severity] }} aria-hidden />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline gap-2">
                         <span className="min-w-0 font-mono text-[12px] text-primary truncate">{e.indicator}</span>
                         <span className="ml-auto shrink-0 whitespace-nowrap font-mono text-[10.5px] text-secondary tabular-nums">{timeAgo(e.timestamp)}</span>
                       </span>
                       <span className="block text-[12px] text-secondary truncate mt-0.5">{e.title}</span>
-                      <span className="mt-1 grid grid-cols-[auto_1fr_auto] items-center gap-x-1.5 gap-y-0.5 text-[10px] font-mono text-secondary">
-                        <span className="uppercase tracking-wider" style={{ color: DOT[e.severity] }}>
+                      <span className="mt-1 flex items-center gap-1.5 text-[10px] font-mono text-secondary min-w-0">
+                        <span className="uppercase tracking-wider shrink-0" style={{ color: SEVERITY_COLORS[e.severity] }}>
                           {SEVERITY_LABELS[e.severity] ?? e.severity}
                         </span>
-                        <span className="min-w-0 truncate">
-                          <span aria-hidden>· </span>
-                          {e.type}
-                          <span aria-hidden> · </span>
-                          <span className="truncate">{sourceNames.get(e.sourceId) ?? e.sourceId}</span>
-                        </span>
-                        <span className="tabular-nums text-right">{e.id}</span>
+                        <span aria-hidden className="shrink-0">·</span>
+                        <span className="min-w-0 truncate">{e.type}</span>
+                        <span className="ml-auto shrink-0 tabular-nums text-secondary/80">{e.id}</span>
+                      </span>
+                      <span className="block text-[10px] font-mono text-secondary/75 truncate mt-0.5">
+                        {sourceNames.get(e.sourceId) ?? e.sourceId}
                       </span>
                       <span className="sr-only">{formatUtc(e.timestamp)}</span>
                     </span>

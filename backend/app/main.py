@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes import events, health, sources, stats
 from app.core.config import get_settings
@@ -71,7 +72,26 @@ def create_app() -> FastAPI:
         )
         request.state.request_id = request_id
         started = time.perf_counter()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            # Catch here rather than in the outer ServerErrorMiddleware so
+            # security headers, Cache-Control, and CORS still wrap 500s.
+            logger.exception(
+                "Unhandled error request_id=%s method=%s path=%s",
+                request_id,
+                request.method,
+                request.url.path,
+            )
+            response = JSONResponse(
+                {
+                    "error": {
+                        "code": "internal_error",
+                        "message": "An unexpected error occurred. No internal details were exposed.",
+                    }
+                },
+                status_code=500,
+            )
         elapsed_ms = (time.perf_counter() - started) * 1000
         response.headers["X-Request-ID"] = request_id
         for name, value in _SECURITY_HEADERS.items():

@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
@@ -90,7 +90,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             headers=headers,
         )
 
-    for db_error in (OperationalError, InterfaceError, DatabaseTimeoutError):
+    for db_error in (DBAPIError, DatabaseTimeoutError):
         app.add_exception_handler(db_error, _database_unavailable_handler)
 
     @app.exception_handler(RequestValidationError)
@@ -112,26 +112,4 @@ def register_exception_handlers(app: FastAPI) -> None:
                 422, "validation_error", "Request validation failed.", details
             ),
             status_code=422,
-        )
-
-    @app.exception_handler(Exception)
-    async def _unhandled_exception_handler(
-        request: Request, exc: Exception
-    ) -> JSONResponse:
-        request_id = getattr(request.state, "request_id", None)
-        logger.exception(
-            "Unhandled error request_id=%s method=%s path=%s",
-            request_id or "-",
-            request.method,
-            request.url.path,
-        )
-        headers = {"X-Request-ID": request_id} if request_id else None
-        return JSONResponse(
-            _error_payload(
-                500,
-                "internal_error",
-                "An unexpected error occurred. No internal details were exposed.",
-            ),
-            status_code=500,
-            headers=headers,
         )

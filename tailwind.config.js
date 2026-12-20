@@ -8,6 +8,7 @@ module.exports = {
         panel: '#111512',
         elevated: '#171C18',
         border: '#292F2A',
+        strong: '#5F675F',
         primary: '#E6E9E3',
         secondary: '#929A91',
         phosphor: '#B7F397',

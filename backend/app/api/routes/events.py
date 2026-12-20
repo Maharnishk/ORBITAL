@@ -55,5 +55,5 @@ def get_event(
 ) -> EventOut:
     event = events_service.get_event(db, event_id)
     if event is None:
-        raise api_error(404, "event_not_found", f"No event with id '{event_id}'.")
+        raise api_error(404, "event_not_found", "No event with that id.")
     return event

@@ -76,7 +76,9 @@ def test_unhandled_error_is_generic_and_does_not_leak(client) -> None:
     previous = app.dependency_overrides[get_db]
     app.dependency_overrides[get_db] = broken_db
     try:
-        response = client.get("/api/v1/sources")
+        response = client.get(
+            "/api/v1/sources", headers={"Origin": "http://localhost:3000"}
+        )
     finally:
         app.dependency_overrides[get_db] = previous
 
@@ -86,6 +88,10 @@ def test_unhandled_error_is_generic_and_does_not_leak(client) -> None:
     assert "super-secret-database-password" not in response.text
     assert "Traceback" not in response.text
     assert "X-Request-ID" in response.headers
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers.get("Access-Control-Allow-Origin") == "http://localhost:3000"
 
 
 def test_request_id_is_returned_and_propagated(client) -> None:

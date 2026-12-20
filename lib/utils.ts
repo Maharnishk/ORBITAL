@@ -1,5 +1,5 @@
-import type { FilterState, GeoPoint, Severity, ThreatEvent, ThreatSource } from './types';
-import { EVENT_TYPES, TIME_RANGES } from './types';
+import type { EventSort, FilterState, GeoPoint, Severity, ThreatEvent, ThreatSource } from './types';
+import { EVENT_TYPES, SEVERITIES, TIME_RANGES } from './types';
 
 /** Resolve event timestamp cutoff (ms) for the active time filter. Null = unbounded. */
 export function filterCutoff(f: FilterState, now = Date.now()): { start: number | null; end: number | null } {
@@ -57,6 +57,21 @@ export function applyFilters(
   });
 }
 
+/** Order a copy of events for the stream and inspector. */
+export function sortEvents(events: ThreatEvent[], sort: EventSort): ThreatEvent[] {
+  const arr = [...events];
+  const time = (e: ThreatEvent) => +new Date(e.timestamp);
+  if (sort === 'oldest') arr.sort((a, b) => time(a) - time(b));
+  else if (sort === 'severity') {
+    arr.sort(
+      (a, b) =>
+        SEVERITIES.indexOf(b.severity) - SEVERITIES.indexOf(a.severity) ||
+        time(b) - time(a)
+    );
+  } else arr.sort((a, b) => time(b) - time(a));
+  return arr;
+}
+
 /** Human-readable label for the active time window, always with UTC reference. */
 export function timeWindowLabel(f: FilterState, anchor = Date.now()): string {
   if (f.timeRange === 'custom') {
@@ -100,7 +115,7 @@ export function computeMetrics(events: ThreatEvent[]): DashboardMetrics {
     const hasSrc = isValidGeo(e.srcGeo);
     const hasDst = isValidGeo(e.dstGeo);
     if (hasSrc && hasDst) pairedLocations += 1;
-    else if (hasSrc || hasDst) singlePoint += 1;
+    else if (plottableGeo(e)) singlePoint += 1;
     else noGeo += 1;
     const t = +new Date(e.timestamp);
     if (Number.isFinite(t) && t > latestMs) {
@@ -142,10 +157,11 @@ export function isValidGeo(g: GeoPoint | null | undefined): g is GeoPoint {
   return g.lat >= -90 && g.lat <= 90 && g.lon >= -180 && g.lon <= 180;
 }
 
-/** Preferred plot point: dstGeo first, then srcGeo. Null when no valid coords. */
+/** Preferred plot point: dstGeo, then srcGeo, then primary location. Null when no valid coords. */
 export function plottableGeo(e: ThreatEvent): GeoPoint | null {
   if (isValidGeo(e.dstGeo)) return e.dstGeo;
   if (isValidGeo(e.srcGeo)) return e.srcGeo;
+  if (isValidGeo(e.primaryGeo)) return e.primaryGeo;
   return null;
 }
 

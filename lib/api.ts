@@ -99,23 +99,6 @@ export interface ApiSourceList {
   total: number;
 }
 
-export interface ApiStats {
-  scope: 'all_events' | 'filtered';
-  filters: Record<string, unknown>;
-  total_events: number;
-  unique_indicators: number;
-  by_severity: Record<string, number>;
-  by_category: Record<string, number>;
-  by_source: { source_id: string; source_name: string; count: number }[];
-  high_critical: number;
-  paired_locations: number;
-  single_point_locations: number;
-  no_location: number;
-  earliest_event_at: string | null;
-  latest_event_at: string | null;
-  generated_at: string;
-}
-
 export interface EventQuery {
   severity?: Severity[];
   eventType?: EventType[];
@@ -295,24 +278,6 @@ export async function fetchEvents(
   return request<ApiEventPage>('/api/v1/events', eventQueryParams(query), options);
 }
 
-export async function fetchEvent(
-  eventId: string,
-  options: RequestOptions = {}
-): Promise<ApiEvent> {
-  return request<ApiEvent>(
-    `/api/v1/events/${encodeURIComponent(eventId)}`,
-    {},
-    options
-  );
-}
-
-export async function fetchStats(
-  query: Omit<EventQuery, 'page' | 'pageSize' | 'sort'> = {},
-  options: RequestOptions = {}
-): Promise<ApiStats> {
-  return request<ApiStats>('/api/v1/stats', eventQueryParams(query), options);
-}
-
 export async function fetchSources(options: RequestOptions = {}): Promise<ApiSourceList> {
   return request<ApiSourceList>('/api/v1/sources', {}, options);
 }
@@ -425,6 +390,7 @@ export function toThreatEvent(api: ApiEvent): ThreatEvent {
     timestamp: api.event_timestamp,
     ingestedAt: api.ingested_at,
     confidence: api.confidence,
+    primaryGeo: toGeo(api.location),
     srcGeo: toGeo(api.src_location),
     dstGeo: toGeo(api.dst_location),
     asn: api.asn,

@@ -154,6 +154,10 @@ class IngestionService:
             raise FutureEventError(
                 "event_timestamp is more than 5 minutes in the future"
             )
+        if record.first_seen is not None and record.first_seen > now + MAX_FUTURE_SKEW:
+            raise FutureEventError("first_seen is more than 5 minutes in the future")
+        if record.last_seen is not None and record.last_seen > now + MAX_FUTURE_SKEW:
+            raise FutureEventError("last_seen is more than 5 minutes in the future")
 
         source = self.db.get(Source, record.source_id)
         if source is None:

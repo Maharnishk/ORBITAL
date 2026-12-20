@@ -28,7 +28,7 @@ verifying the loading, empty, error, reduced-motion, mobile, and no-WebGL states
 [Quick start](#quick-start--docker-compose) · [Host setup](#quick-start--host-processes) ·
 [API](#api) · [Seed](#simulation-seed) · [Migrations](#migrations) ·
 [Configuration](#configuration) · [Security](#security-controls) · [Tests](#tests-and-checks) ·
-[Verification](#verification-status-2026-10-27) · [Limitations](#limitations-and-not-in-scope) ·
+[Verification](#verification-status-2026-12-20) · [Limitations](#limitations-and-not-in-scope) ·
 [Troubleshooting](#troubleshooting) · [Manual checklist](#manual-verification-checklist)
 
 ## Architecture and data flow
@@ -60,7 +60,8 @@ Browser
   replacement is displayed.
 * No generated trend, inferred route, confidence value, or coordinate is added
   when the source did not provide one. Arcs require valid explicit source and
-  destination coordinates.
+  destination coordinates; a primary `location` alone is shown as a single
+  point, never an arc.
 * All stored and displayed timestamps are UTC. Relative durations use the
   browser clock; time-window labels are anchored to the page's load time.
 
@@ -123,7 +124,7 @@ Browser
 | Layer | Version |
 | --- | --- |
 | Node.js | `>=22.12.0` (development/Docker image `node:22-alpine`) |
-| Next.js | `15.5.28` (App Router, production build verified) |
+| Next.js | `15.5.31` (App Router, production build verified) |
 | React / React DOM | `19.3.1` |
 | React Three Fiber / drei / three | `9.8.2` / `10.7.9` / `0.169.0` |
 | TypeScript / Tailwind CSS / Vitest | `5.6.3` / `3.4.14` / `5.0.5` |
@@ -148,7 +149,7 @@ backend/app/models/               Source, ThreatEvent, enums, constraints, index
 backend/app/schemas/              Pydantic v2 public and ingestion schemas
 backend/app/services/             query/filter/stats/source/ingestion logic
 backend/app/seed.py               deterministic simulation seed CLI
-backend/app/tests/                68 backend tests
+backend/app/tests/                69 backend tests
 backend/alembic/versions/         20261019_0001 initial, 20261027_0002 unique reference
 docker-compose.yml                PostgreSQL + API (+ optional frontend profile)
 .env.example                      documented environment template
@@ -375,6 +376,8 @@ python -m app.seed --dry-run                        # validate without touching 
 * Reruns upsert by `event_id`, so the same seed/anchor is idempotent. A stale
   row from a different count remains until `--reset`; the command reports this.
 * Refuses `ENVIRONMENT=production` without `--force`.
+* Refuses to overwrite a non-simulation event that already uses a generated
+  `event_id`.
 * Never runs at application startup.
 * Writes only `data_origin=simulation`, `verification_status=unverified` rows.
 
@@ -425,7 +428,9 @@ developer workstation.
   size cap (100), and page-number cap (100,000) to limit resource use.
 * Sanitized request IDs, path-only structured logs (query strings and search
   terms are not logged; uvicorn access logs are disabled), no response stack
-  traces, and class-only database error logs.
+  traces, and class-only database error logs. Unhandled exceptions return a
+  generic `internal_error` envelope with the same security headers, `no-store`
+  caching, and CORS headers as other responses.
 * Public responses exclude `source_metadata`; source URLs are rejected for
   rendering unless they are absolute `http(s)` URLs.
 * Next.js sends `X-Content-Type-Options`, `X-Frame-Options`,
@@ -436,11 +441,11 @@ developer workstation.
 ## Tests and checks
 
 ```powershell
-# Backend (68 tests, SQLite in-memory)
+# Backend (69 tests, SQLite in-memory)
 cd backend
 .\.venv\Scripts\python.exe -m pytest
 
-# Frontend (40 tests: 14 API client + 26 utilities)
+# Frontend (41 tests: 14 API client + 27 utilities)
 npm test
 npm run typecheck
 npm run lint
@@ -451,24 +456,29 @@ npm audit
 Backend coverage includes schema/constraint validation, UTC normalization,
 ingestion normalization and deduplication (stable ID, fingerprint, source
 reference), filtering/pagination/sorting, filter cardinality, stats scope,
-sources, health, CORS, request-ID sanitization, security headers, database
-failure mapping, error envelopes, migration up/down including the partial
-unique index, and seed determinism/idempotence/production guard.
+sources, health, CORS, request-ID sanitization, security headers (including
+on 500 responses), database failure mapping, error envelopes, migration
+up/down including the partial unique index, and seed
+determinism/idempotence/production guard/non-simulation overwrite refusal.
 
-Frontend coverage includes snake_case → camelCase mapping, query serialization,
-timeout/abort/network/HTTP error mapping, malformed pagination, the 1,000-record
-safety cap, truncation reporting, filter/search behavior, geo validity,
-paired-location metrics, timeline windows and buckets, relative time, and
-external URL safety.
+Frontend coverage includes snake_case → camelCase mapping (including primary
+location and invalid-coordinate rejection), query serialization, timeout/abort/
+network/HTTP error mapping, malformed pagination, the 1,000-record safety cap,
+truncation reporting, filter/search behavior, geo validity and primary-location
+fallback, paired/single-point/no-geo metrics, newest/oldest/severity sorting,
+timeline windows and buckets, relative time, and external URL safety.
 
-## Verification status (2026-10-27)
+## Verification status (2026-12-20)
 
-Verified locally:
+Verified locally (automated checks re-run 2026-12-20; browser and interaction
+checks last run 2026-10-27):
 
-* Backend: **68 passed** against SQLite in-memory; Alembic upgrade/downgrade
+* Backend: **69 passed** against SQLite in-memory; Alembic upgrade/downgrade
   including `20261027_0002` verified against SQLite.
-* Frontend: **40 passed**, `npm run typecheck`, `npm run lint`, and
-  `npm run build` all pass. `npm audit` reports **0 vulnerabilities**.
+* Frontend: **41 passed**, `npm run typecheck`, `npm run lint`, and
+  `npm run build` all pass. `npm audit --omit=dev` reports **0 vulnerabilities**;
+  full `npm audit` reports 5 moderate advisories in the ESLint 8 dev-tool chain
+  (no high/critical; clearing them requires ESLint 10 / Next 16).
 * Production build served with `next start` + uvicorn: desktop (1280px),
   tablet (768px), mobile (390px), and small mobile (320px) layouts checked with
   no horizontal page overflow; no console exceptions in the captured runs.
@@ -495,6 +505,9 @@ Verified locally:
   are disposed explicitly in component cleanups, but this is not a substitute
   for profiling on target hardware.
 * Physical mobile/touch devices and real screen readers were not tested.
+* Browser layout and interaction checks were last run before the 2026-12-20 UI
+  fixes (timeline hit targets, primary-location inspector fallback, sort/step
+  order, globe fallback structure); re-run the manual checklist before release.
 
 ## Limitations and not in scope
 

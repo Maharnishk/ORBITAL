@@ -90,6 +90,26 @@ def test_confidence_and_geo_ranges_are_enforced() -> None:
         EventIngest.model_validate(payload)
 
 
+def test_url_normalization_rejects_bad_hosts_and_canonicalizes_literals() -> None:
+    payload = valid_payload()
+    payload["indicator_type"] = "url"
+    payload["indicator"] = "HTTPS://Example.COM.:443/Path?A=1#frag"
+    record = EventIngest.model_validate(payload)
+    assert record.indicator == "https://example.com/Path?A=1#frag"
+
+    payload = valid_payload()
+    payload["indicator_type"] = "url"
+    payload["indicator"] = "http://[2001:db8::1]:8080/x"
+    assert EventIngest.model_validate(payload).indicator == "http://[2001:db8::1]:8080/x"
+
+    for host in ("https://exa mple.com/x", "https://.com/x", "https://-bad-.com/x"):
+        payload = valid_payload()
+        payload["indicator_type"] = "url"
+        payload["indicator"] = host
+        with pytest.raises(ValidationError, match="not a valid domain"):
+            EventIngest.model_validate(payload)
+
+
 def test_first_seen_must_not_follow_last_seen() -> None:
     payload = valid_payload()
     payload["first_seen"] = "2026-10-19T12:00:00Z"

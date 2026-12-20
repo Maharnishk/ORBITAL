@@ -1,8 +1,9 @@
 """UTC-aware datetime type for SQLAlchemy.
 
-PostgreSQL stores timestamptz natively. SQLite (used only by the test suite)
-drops timezone information, so results are re-attached as UTC after being
-normalized to UTC on write. This keeps test and production semantics aligned.
+PostgreSQL stores timestamptz natively. SQLite (local demo, verification, and
+the test suite) drops timezone information, so results are re-attached as UTC
+after being normalized to UTC on write. This keeps local and production
+semantics aligned.
 """
 
 from datetime import datetime, timezone

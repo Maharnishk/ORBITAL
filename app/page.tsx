@@ -9,9 +9,9 @@ import MetricsStrip from '@/components/MetricsStrip';
 import Timeline from '@/components/Timeline';
 import TopNav, { type ConnectionStatus } from '@/components/TopNav';
 import { ORBITAL_API_BASE_URL } from '@/lib/api';
-import type { FilterState, ThreatEvent, ThreatSource } from '@/lib/types';
+import type { EventSort, FilterState, ThreatEvent, ThreatSource } from '@/lib/types';
 import { useOrbitalData } from '@/lib/useOrbitalData';
-import { applyFilters, timeWindowLabel } from '@/lib/utils';
+import { applyFilters, sortEvents, timeWindowLabel } from '@/lib/utils';
 
 const GlobePanel = dynamic(() => import('@/components/Globe'), {
   ssr: false,
@@ -61,16 +61,18 @@ function LoadingState() {
         No synthetic fallback will be substituted if the request fails.
       </DataBanner>
       <main className="mx-auto max-w-[1440px] px-4 py-4 space-y-4">
-        <div className="grid gap-4 lg:grid-cols-[272px_minmax(0,1fr)_320px] items-start">
-          <div className="space-y-4 order-2 lg:order-1">
-            <div className="h-[540px] rounded-lg border border-border bg-panel animate-pulse" />
+        <h1 className="sr-only">ORBITAL threat-intelligence dashboard</h1>
+        <div className="h-12 rounded-lg border border-border bg-panel animate-pulse" />
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_336px] xl:grid-cols-[310px_minmax(0,1fr)_336px] items-start">
+          <div className="hidden xl:block">
+            <div className="h-[580px] rounded-lg border border-border bg-panel animate-pulse" />
           </div>
-          <div className="space-y-4 order-1 lg:order-2 min-w-0">
-            <div className="h-[420px] lg:h-[560px] rounded-lg border border-border bg-panel animate-pulse" />
+          <div className="space-y-4 min-w-0">
+            <div className="h-[420px] lg:h-[520px] rounded-lg border border-border bg-panel animate-pulse" />
             <div className="h-24 rounded-lg border border-border bg-panel animate-pulse" />
           </div>
-          <div className="order-3">
-            <div className="h-[520px] rounded-lg border border-border bg-panel animate-pulse" />
+          <div>
+            <div className="h-[560px] rounded-lg border border-border bg-panel animate-pulse" />
           </div>
         </div>
         <p className="flex items-center gap-2 text-[11px] font-mono text-secondary">
@@ -141,38 +143,39 @@ function Dashboard({
 }) {
   const [filters, setFilters] = useState<FilterState>(() => DEFAULT_FILTERS(sources));
   const [selectedId, setSelectedId] = useState<string | null>(events[0]?.id ?? null);
+  const [sort, setSort] = useState<EventSort>('newest');
 
-  const anchor = useMemo(() => loadedAt, [loadedAt]);
   const filtered = useMemo(
-    () => applyFilters(events, filters, anchor, sources),
-    [events, filters, anchor, sources]
+    () => applyFilters(events, filters, loadedAt, sources),
+    [events, filters, loadedAt, sources]
   );
-  const timeLabel = useMemo(() => timeWindowLabel(filters, anchor), [filters, anchor]);
+  const sorted = useMemo(() => sortEvents(filtered, sort), [filtered, sort]);
+  const timeLabel = useMemo(() => timeWindowLabel(filters, loadedAt), [filters, loadedAt]);
 
   const selected = useMemo(
-    () => filtered.find((e) => e.id === selectedId) ?? filtered[0] ?? null,
-    [filtered, selectedId]
+    () => sorted.find((e) => e.id === selectedId) ?? sorted[0] ?? null,
+    [sorted, selectedId]
   );
-  const selIndex = selected ? filtered.findIndex((e) => e.id === selected.id) : -1;
+  const selIndex = selected ? sorted.findIndex((e) => e.id === selected.id) : -1;
   const selectedSource = useMemo(
     () => (selected ? sources.find((s) => s.id === selected.sourceId) ?? null : null),
     [selected, sources]
   );
 
   useEffect(() => {
-    if (filtered.length === 0) {
+    if (sorted.length === 0) {
       setSelectedId(null);
       return;
     }
-    if (!filtered.some((e) => e.id === selectedId)) {
-      setSelectedId(filtered[0].id);
+    if (!sorted.some((e) => e.id === selectedId)) {
+      setSelectedId(sorted[0].id);
     }
-  }, [filtered, selectedId]);
+  }, [sorted, selectedId]);
 
   const step = (dir: 1 | -1) => {
-    if (!filtered.length) return;
-    const next = selIndex < 0 ? 0 : (selIndex + dir + filtered.length) % filtered.length;
-    setSelectedId(filtered[next].id);
+    if (!sorted.length) return;
+    const next = selIndex < 0 ? 0 : (selIndex + dir + sorted.length) % sorted.length;
+    setSelectedId(sorted[next].id);
   };
 
   const origins = useMemo(
@@ -227,6 +230,15 @@ function Dashboard({
       <MetricsStrip events={filtered} timeLabel={timeLabel} />
 
       <main className="mx-auto max-w-[1440px] px-4 py-4 space-y-4">
+        <h1 className="sr-only">ORBITAL threat-intelligence dashboard</h1>
+        <FilterPanel
+          filters={filters}
+          onChange={setFilters}
+          resultCount={filtered.length}
+          anchor={loadedAt}
+          sources={sources}
+        />
+
         {events.length === 0 && (
           <section className="rounded-lg border border-border bg-panel px-4 py-3">
             <h2 className="text-[12px] font-semibold">No events to display</h2>
@@ -238,36 +250,61 @@ function Dashboard({
           </section>
         )}
 
-        <div className="grid gap-4 lg:grid-cols-[272px_minmax(0,1fr)_320px] items-start">
-          <div className="space-y-4 order-2 lg:order-1 min-w-0">
-            <FilterPanel
-              filters={filters}
-              onChange={setFilters}
-              resultCount={filtered.length}
-              anchor={anchor}
+        {events.length > 0 && filtered.length === 0 && filters.timeRange !== 'all' && (
+          <section
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber/35 bg-amber/[0.06] px-4 py-2.5"
+          >
+            <p className="text-[12px] text-amber/95">
+              <span className="font-mono font-semibold">0 events</span> match the{' '}
+              <span className="font-mono">{filters.timeRange.toUpperCase()}</span> time window —{' '}
+              <span className="font-mono font-semibold">{events.length}</span> older{' '}
+              {events.length === 1 ? 'record is' : 'records are'} loaded from the API.
+            </p>
+            <button
+              onClick={() => setFilters((prev) => ({ ...prev, timeRange: 'all' }))}
+              className="focus-ring whitespace-nowrap rounded border border-phosphor/50 bg-phosphor/10 px-3 py-1 text-[11px] font-mono text-phosphor hover:bg-phosphor/20"
+            >
+              Show all loaded ({events.length})
+            </button>
+          </section>
+        )}
+
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_336px] xl:grid-cols-[310px_minmax(0,1fr)_336px] items-start">
+          <div className="hidden xl:block min-w-0">
+            <EventStream
+              events={sorted}
               sources={sources}
+              selectedId={selected?.id ?? null}
+              onSelect={setSelectedId}
+              sort={sort}
+              onSortChange={setSort}
             />
-            <div className="hidden lg:block">
-              <EventStream events={filtered} sources={sources} selectedId={selected?.id ?? null} onSelect={setSelectedId} />
-            </div>
           </div>
 
-          <div className="space-y-4 order-1 lg:order-2 min-w-0">
+          <div className="space-y-4 min-w-0">
             <GlobePanel events={filtered} sources={sources} selectedId={selected?.id ?? null} onSelect={setSelectedId} />
-            <Timeline events={filtered} filters={filters} anchor={anchor} onPick={setSelectedId} />
+            <Timeline events={filtered} filters={filters} anchor={loadedAt} onPick={setSelectedId} />
           </div>
 
-          <div className="order-3 lg:hidden min-w-0">
-            <EventStream events={filtered} sources={sources} selectedId={selected?.id ?? null} onSelect={setSelectedId} />
-          </div>
-
-          <div className="order-4 lg:order-3 min-w-0">
+          <div className="min-w-0">
             <EventInspector
               event={selected}
               source={selectedSource}
               onPrev={() => step(-1)}
               onNext={() => step(1)}
-              position={selIndex >= 0 ? `${selIndex + 1} / ${filtered.length}` : '0 / 0'}
+              position={selIndex >= 0 ? `${selIndex + 1} / ${sorted.length}` : '0 / 0'}
+            />
+          </div>
+
+          <div className="xl:hidden lg:col-span-2 min-w-0">
+            <EventStream
+              events={sorted}
+              sources={sources}
+              selectedId={selected?.id ?? null}
+              onSelect={setSelectedId}
+              sort={sort}
+              onSortChange={setSort}
             />
           </div>
         </div>
@@ -275,7 +312,7 @@ function Dashboard({
         <footer className="flex flex-wrap gap-x-4 gap-y-1 justify-between text-[10.5px] font-mono text-secondary pt-1 pb-6">
           <span>
             ORBITAL · Next.js + R3F · API <span className="text-primary/80">{ORBITAL_API_BASE_URL}</span> ·{' '}
-            {events.length} loaded / {total} total · anchored {new Date(anchor).toISOString()}
+            {events.length} loaded / {total} total · anchored {new Date(loadedAt).toISOString()}
           </span>
           <span>
             Origins in view: {origins.length ? origins.join(', ') : 'none'} · no external feed adapters enabled ·
@@ -306,13 +343,14 @@ export default function Home() {
     );
   }
 
+  if (loadedAt == null) return <LoadingState />;
   return (
     <Dashboard
       events={events}
       sources={sources}
       total={total}
       truncated={truncated}
-      loadedAt={loadedAt ?? Date.now()}
+      loadedAt={loadedAt}
     />
   );
 }

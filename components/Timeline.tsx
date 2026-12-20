@@ -16,7 +16,7 @@ export default function Timeline({ events, filters, anchor, onPick }: Props) {
 
   const buckets = useMemo(() => {
     const spanHours = Math.max(1, (end - start) / 3600_000);
-    const n = Math.min(48, Math.max(12, Math.round(spanHours / 3.5)));
+    const n = Math.min(24, Math.max(12, Math.round(spanHours / 7)));
     return bucketTimeline(events, start, end, n);
   }, [events, start, end]);
 
@@ -36,21 +36,25 @@ export default function Timeline({ events, filters, anchor, onPick }: Props) {
           No events fall in this time window. Widen the range or clear filters — no trend is shown when there is no data.
         </p>
       ) : (
-        <div className="mt-2 flex items-end gap-[3px] h-20" role="group" aria-label="Event volume histogram">
+        <div className="mt-2 flex items-end gap-[3px] h-20 overflow-x-auto pb-1" role="group" aria-label="Event volume histogram">
           {buckets.map((b, i) => (
             <button
               key={`${b.start}-${i}`}
               disabled={b.count === 0}
               onClick={() => b.latestId && onPick(b.latestId)}
               title={`${new Date(b.start).toISOString().slice(0, 16).replace('T', ' ')} UTC → ${new Date(b.end).toISOString().slice(0, 16).replace('T', ' ')} UTC — ${b.count} events (${b.crit} high/critical)`}
-              aria-label={`Bucket ${i + 1}, ${new Date(b.start).toISOString().slice(11, 16)} to ${new Date(b.end).toISOString().slice(11, 16)} UTC: ${b.count} events, ${b.crit} high or critical`}
-              className="focus-ring flex-1 rounded-sm min-w-[3px] transition-opacity disabled:opacity-30"
-              style={{
-                height: `${Math.max(6, (b.count / max) * 100)}%`,
-                background: b.crit > 0 ? '#E6B566' : '#3a423b',
-                opacity: b.count ? 0.9 : 0.25,
-              }}
-            />
+              aria-label={`Bucket ${i + 1}, ${new Date(b.start).toISOString().slice(0, 16).replace('T', ' ')} to ${new Date(b.end).toISOString().slice(0, 16).replace('T', ' ')} UTC: ${b.count} events, ${b.crit} high or critical`}
+              className="focus-ring flex h-full min-w-[24px] flex-1 items-end rounded-sm disabled:cursor-default"
+            >
+              <span
+                className="block w-full rounded-sm"
+                style={{
+                  height: `${Math.max(6, (b.count / max) * 100)}%`,
+                  background: b.crit > 0 ? '#E6B566' : '#5F675F',
+                  opacity: b.count ? 1 : 0.25,
+                }}
+              />
+            </button>
           ))}
         </div>
       )}

@@ -5,7 +5,7 @@ from datetime import datetime
 from math import ceil
 from typing import Any, Sequence
 
-from sqlalchemy import String, and_, case, cast, func, or_, select
+from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.enums import (
@@ -224,6 +224,6 @@ def get_event(db: Session, event_id: str) -> EventOut | None:
     event = db.scalar(
         select(ThreatEvent)
         .join(Source, ThreatEvent.source_id == Source.id)
-        .where(and_(ThreatEvent.event_id == event_id))
+        .where(ThreatEvent.event_id == event_id)
     )
     return to_event_out(event) if event is not None else None

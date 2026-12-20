@@ -79,13 +79,21 @@ describe('toThreatEvent', () => {
     expect(event.provenance.firstSeen).toBeNull();
     expect(event.provenance.reference).toBe('SIM-MERI-SIM-EVT-1042');
     expect(event.srcGeo?.label).toBe('Sim sector N-ATL-01');
+    expect(event.primaryGeo?.label).toBe('40.41, -73.94');
     expect(event.dataOrigin).toBe('simulation');
     expect(event.verificationStatus).toBe('unverified');
   });
 
   it('never invents geography from invalid coordinates', () => {
-    const event = toThreatEvent(apiEvent);
+    const event = toThreatEvent({
+      ...apiEvent,
+      src_location: null,
+      dst_location: null,
+      location: { ...apiEvent.location!, latitude: 999 },
+    });
     expect(event.dstGeo).toBeNull();
+    expect(event.srcGeo).toBeNull();
+    expect(event.primaryGeo).toBeNull();
   });
 
   it('derives a coordinate label only from reported coordinates', () => {

@@ -26,7 +26,7 @@ function Value({ children }: { children: React.ReactNode }) {
 }
 
 export default function EventInspector({ event, source, onPrev, onNext, position }: Props) {
-  const [copied, setCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   if (!event) {
     return (
       <section aria-label="Event inspector" className="rounded-lg border border-border bg-panel p-4">
@@ -53,13 +53,25 @@ export default function EventInspector({ event, source, onPrev, onNext, position
       : event.dataOrigin === 'public-intel'
         ? 'Reported indicator from public intelligence — not a confirmed attack. Verify with the original source before acting.'
         : 'Observed telemetry record — reported as-is with its verification status; no attribution is implied.';
+  const copied = copiedId === event.id;
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(event.indicator);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
+      setCopiedId(event.id);
+      setTimeout(() => setCopiedId((current) => (current === event.id ? null : current)), 1400);
     } catch { /* clipboard unavailable */ }
   };
+  const duplicateOfEndpoint = (g: ThreatEvent['srcGeo']) =>
+    !!g && !!event.primaryGeo && g.lat === event.primaryGeo.lat && g.lon === event.primaryGeo.lon;
+  const primaryGeo =
+    event.primaryGeo && !duplicateOfEndpoint(event.srcGeo) && !duplicateOfEndpoint(event.dstGeo)
+      ? event.primaryGeo
+      : null;
+  const geoRows: [string, ThreatEvent['srcGeo']][] = [
+    ['SRC', event.srcGeo],
+    ['DST', event.dstGeo],
+    ...(primaryGeo ? ([['PRIMARY', primaryGeo]] as [string, ThreatEvent['srcGeo']][]) : []),
+  ];
 
   return (
     <section aria-label="Event inspector" className="rounded-lg border border-border bg-panel">
@@ -91,7 +103,7 @@ export default function EventInspector({ event, source, onPrev, onNext, position
           <span role="status" aria-live="polite" className="sr-only">{copied ? 'Indicator copied to clipboard' : ''}</span>
         </div>
 
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-[12px]">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-[12px]">
           <div>
             <dt className="font-mono text-[10px] tracking-[0.12em] text-secondary">INDICATOR TYPE</dt>
             <Value>{event.indicatorType}</Value>
@@ -102,11 +114,11 @@ export default function EventInspector({ event, source, onPrev, onNext, position
           </div>
           <div>
             <dt className="font-mono text-[10px] tracking-[0.12em] text-secondary">EVENT TIME (UTC)</dt>
-            <Value>{formatUtc(event.timestamp)}</Value>
+            <Value><span className="whitespace-nowrap text-[10.5px] tabular-nums">{formatUtc(event.timestamp)}</span></Value>
           </div>
           <div>
             <dt className="font-mono text-[10px] tracking-[0.12em] text-secondary">INGESTED (UTC)</dt>
-            <Value>{formatUtc(event.ingestedAt)}</Value>
+            <Value><span className="whitespace-nowrap text-[10.5px] tabular-nums">{formatUtc(event.ingestedAt)}</span></Value>
           </div>
           <div>
             <dt className="font-mono text-[10px] tracking-[0.12em] text-secondary">CONFIDENCE</dt>
@@ -140,7 +152,7 @@ export default function EventInspector({ event, source, onPrev, onNext, position
           <div className="font-mono text-[10px] tracking-[0.12em] text-secondary">
             GEOGRAPHY{event.dataOrigin === 'simulation' ? ' (SIMULATED)' : ''}
           </div>
-          {([['SRC', event.srcGeo], ['DST', event.dstGeo]] as const).map(([k, g]) => (
+          {geoRows.map(([k, g]) => (
             <div key={k} className="flex items-start gap-2 rounded border border-border/80 bg-elevated/60 px-2.5 py-2 text-[12px]">
               <MapPin size={13} className="mt-0.5 text-secondary shrink-0" />
               {isValidGeo(g) ? (

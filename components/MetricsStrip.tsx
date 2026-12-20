@@ -23,7 +23,7 @@ export default function MetricsStrip({ events, timeLabel }: Props) {
   ];
 
   return (
-    <div aria-label="Summary metrics derived from the current filter selection" className="border-y border-border bg-panel">
+    <section aria-label="Summary metrics derived from the current filter selection" className="border-y border-border bg-panel">
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-px bg-border">
         {items.map(([k, v, title]) => (
           <div key={k} className="min-w-0 bg-panel px-4 py-2.5" title={title}>
@@ -43,6 +43,6 @@ export default function MetricsStrip({ events, timeLabel }: Props) {
         <span aria-hidden>·</span>
         <span>Counts reflect the filtered set only; no sampling or extrapolation.</span>
       </div>
-    </div>
+    </section>
   );
 }

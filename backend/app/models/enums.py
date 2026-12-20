@@ -11,15 +11,6 @@ class Severity(str, Enum):
     critical = "critical"
 
 
-SEVERITY_ORDER: dict[Severity, int] = {
-    Severity.info: 0,
-    Severity.low: 1,
-    Severity.medium: 2,
-    Severity.high: 3,
-    Severity.critical: 4,
-}
-
-
 class EventCategory(str, Enum):
     malware_c2 = "malware-c2"
     phishing = "phishing"

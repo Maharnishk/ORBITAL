@@ -54,19 +54,7 @@ def normalize_indicator(indicator_type: IndicatorType, value: str) -> str:
         return host
 
     if indicator_type is IndicatorType.url:
-        parts = urlsplit(raw)
-        scheme = parts.scheme.lower()
-        if scheme not in {"http", "https"}:
-            raise ValueError("URL indicator must use http or https")
-        if not parts.hostname:
-            raise ValueError("URL indicator must include a host")
-        if parts.username or parts.password:
-            raise ValueError("URL indicators must not embed credentials")
-        host = parts.hostname.lower()
-        netloc = host
-        if parts.port is not None:
-            netloc = f"{host}:{parts.port}"
-        return urlunsplit((scheme, netloc, parts.path, parts.query, parts.fragment))
+        return _normalize_url(raw, "URL indicator")
 
     if indicator_type is IndicatorType.hash:
         digest = raw.lower()
@@ -83,21 +71,49 @@ def normalize_indicator(indicator_type: IndicatorType, value: str) -> str:
     raise ValueError("unsupported indicator type")
 
 
-def normalize_http_url(value: str) -> str:
-    raw = value.strip()
-    parts = urlsplit(raw)
+def _normalize_url(value: str, label: str) -> str:
+    parts = urlsplit(value.strip())
     scheme = parts.scheme.lower()
     if scheme not in {"http", "https"}:
-        raise ValueError("source_url must use http or https")
+        raise ValueError(f"{label} must use http or https")
     if not parts.hostname:
-        raise ValueError("source_url must include a host")
+        raise ValueError(f"{label} must include a host")
     if parts.username or parts.password:
-        raise ValueError("source_url must not embed credentials")
-    host = parts.hostname.lower()
-    netloc = host
-    if parts.port is not None:
-        netloc = f"{host}:{parts.port}"
+        raise ValueError(f"{label} must not embed credentials")
+    host = parts.hostname.lower().rstrip(".")
+    if not host:
+        raise ValueError(f"{label} must include a host")
+
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+        except ipaddress.AddressValueError as exc:
+            raise ValueError(f"{label} host is not a valid IPv6 address") from exc
+        netloc = f"[{host}]"
+    else:
+        try:
+            ipaddress.IPv4Address(host)
+        except ipaddress.AddressValueError:
+            try:
+                host = host.encode("idna").decode("ascii")
+            except UnicodeError as exc:
+                raise ValueError(f"{label} host is not a valid domain") from exc
+            labels = host.split(".")
+            if len(host) > 253 or len(labels) < 2 or any(
+                not _DOMAIN_LABEL_RE.fullmatch(part) for part in labels
+            ):
+                raise ValueError(f"{label} host is not a valid domain")
+        netloc = host
+
+    port = parts.port
+    default_port = 443 if scheme == "https" else 80
+    if port is not None and port != default_port:
+        netloc = f"{netloc}:{port}"
     return urlunsplit((scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+def normalize_http_url(value: str) -> str:
+    return _normalize_url(value, "source_url")
 
 
 def normalize_tags(tags: list[str]) -> list[str]:
@@ -125,7 +141,6 @@ def compute_fingerprint(
     event_timestamp: datetime,
 ) -> str:
     timestamp = as_utc(event_timestamp).isoformat()
-    material = "|".join(
-        [source_id, indicator_type.value, indicator.lower(), timestamp]
-    )
+    # Indicator is already canonical for its type; URL paths stay case-sensitive.
+    material = "|".join([source_id, indicator_type.value, indicator, timestamp])
     return hashlib.sha256(material.encode("utf-8")).hexdigest()

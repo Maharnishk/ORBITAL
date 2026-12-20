@@ -9,6 +9,7 @@ import {
   isValidGeo,
   plottableGeo,
   safeExternalUrl,
+  sortEvents,
   timeAgo,
   timelineWindow,
 } from './utils';
@@ -62,6 +63,7 @@ function evt(partial: Partial<ThreatEvent> & { id: string; timestamp: string }):
     sourceUrl: null,
     ingestedAt: partial.timestamp,
     confidence: null,
+    primaryGeo: null,
     srcGeo: null,
     dstGeo: null,
     asn: null,
@@ -232,6 +234,16 @@ describe('computeMetrics', () => {
   });
 });
 
+describe('sortEvents', () => {
+  it('orders newest, oldest, and severity (ties newest first) without mutating input', () => {
+    const input = [...FIXTURES];
+    expect(sortEvents(input, 'newest').map((e) => e.id)).toEqual(['EVT-0001', 'EVT-0002', 'EVT-0003']);
+    expect(sortEvents(input, 'oldest').map((e) => e.id)).toEqual(['EVT-0003', 'EVT-0002', 'EVT-0001']);
+    expect(sortEvents(input, 'severity').map((e) => e.id)).toEqual(['EVT-0001', 'EVT-0003', 'EVT-0002']);
+    expect(input.map((e) => e.id)).toEqual(['EVT-0001', 'EVT-0002', 'EVT-0003']);
+  });
+});
+
 describe('event selection consistency', () => {
   it('stable IDs let globe/stream/inspector resolve the same record', () => {
     const filtered = applyFilters(FIXTURES, baseFilters(), NOW, TEST_SOURCES);
@@ -254,7 +266,7 @@ describe('missing coordinates', () => {
     expect(isValidGeo({ lat: 0, lon: 0, label: 'x', countryCode: 'XX', locationSource: 'reported' })).toBe(true);
   });
 
-  it('plottableGeo prefers dst, falls back to src, else null (never invents)', () => {
+  it('plottableGeo prefers dst, falls back to src, then primary, else null (never invents)', () => {
     const [both] = FIXTURES;
     expect(plottableGeo(both)).toEqual(both.dstGeo);
     expect(plottableGeo(FIXTURES[1])).toEqual(FIXTURES[1].dstGeo);
@@ -265,6 +277,14 @@ describe('missing coordinates', () => {
       dstGeo: { lat: 999, lon: 999, label: 'bad', countryCode: 'XX', locationSource: 'unknown' },
     });
     expect(plottableGeo(bad)).toBeNull();
+    const primaryOnly = evt({
+      id: 'EVT-PRIMARY',
+      timestamp: new Date(NOW).toISOString(),
+      primaryGeo: { lat: 51.5, lon: -0.12, label: 'primary', countryCode: 'XX', locationSource: 'reported' },
+    });
+    expect(plottableGeo(primaryOnly)).toEqual(primaryOnly.primaryGeo);
+    expect(computeMetrics([primaryOnly]).singlePoint).toBe(1);
+    expect(computeMetrics([primaryOnly]).noGeo).toBe(0);
   });
 
   it('requires both endpoints to be valid before drawing a route', () => {
