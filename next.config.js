@@ -10,6 +10,12 @@ try {
 } catch {
   apiOrigin = '';
 }
+if (isProduction && !apiOrigin && process.argv.includes('build')) {
+  // Without this the browser bundle silently falls back to localhost:8000.
+  throw new Error(
+    'NEXT_PUBLIC_API_BASE_URL must be set to a valid absolute API origin for production builds'
+  );
+}
 const connectSrc = ["'self'", apiOrigin, isProduction ? '' : 'ws://localhost:3000']
   .filter(Boolean)
   .join(' ');
