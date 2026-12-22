@@ -30,7 +30,7 @@ verifying the loading, empty, error, reduced-motion, mobile, and no-WebGL states
 [Quick start](#quick-start--docker-compose) · [Host setup](#quick-start--host-processes) ·
 [API](#api) · [Seed](#simulation-seed) · [Migrations](#migrations) ·
 [Configuration](#configuration) · [Security](#security-controls) · [Tests](#tests-and-checks) ·
-[Verification](#verification-status-2026-12-20) · [Limitations](#limitations-and-not-in-scope) ·
+[Verification](#verification-status-2026-12-22) · [Limitations](#limitations-and-not-in-scope) ·
 [Troubleshooting](#troubleshooting) · [Manual checklist](#manual-verification-checklist)
 
 ## Architecture and data flow
@@ -42,7 +42,8 @@ Browser
       │  lib/useOrbitalData.ts  loading / ready / error state for the page
       ▼
   FastAPI (backend/app/main.py)
-      │  /health, /api/v1/events, /api/v1/stats, /api/v1/sources
+      │  /health, /api/v1/events (+ /stream SSE), /api/v1/stats,
+      │  /api/v1/sources, /api/v1/feeds/health
       │  explicit CORS origins, request IDs, structured errors
       ▼
   SQLAlchemy 2.x (sync, psycopg3) ── Alembic migrations
@@ -50,11 +51,22 @@ Browser
   PostgreSQL 16 (Docker Compose) or SQLite for local verification
       ▲
       └── python -m app.seed    explicit, deterministic simulation data
+      ▲
+      └── live-feed poller      optional (LIVE_FEED_ENABLED): CINSScore, Tor,
+                                Feodo -> same ingestion path -> SSE fan-out
 ```
 
 * The browser fetches pages of events and the source registry after mount.
   It never receives database credentials; only `NEXT_PUBLIC_API_BASE_URL` is
   public.
+* When `LIVE_FEED_ENABLED` is set, the API process polls CINSScore, the Tor
+  bulk exit list, and Feodo Tracker, ingests new IPs through the normal
+  validated ingestion path (best-effort ip-api geo/ASN enrichment, optional
+  AbuseIPDB severity scores), and pushes created events to every dashboard
+  over SSE (`GET /api/v1/events/stream`). The browser buffers live events
+  that arrive during the initial load and refetches/merges after an SSE
+  reconnect, so a disconnect does not silently drop events. Per-feed poll
+  status is at `GET /api/v1/feeds/health` and shown in the dashboard.
 * Filters, sorting, search, pagination, metrics, timeline buckets, and globe
   plotting are applied to the fetched result set in the browser. The client
   fetches at most **1,000 records** (100 per request). If the API holds more, a
@@ -93,9 +105,14 @@ Browser
   selection ring, camera reset, marker tooltip, and optional arcs. Controls
   state that arcs use reported endpoints only and do not imply attack traffic.
 * **Readability over decoration:** panel borders, a restrained palette, no
-  generic glow/gradient card treatment. Phosphor `#B7F397`, amber `#E6B566`,
-  and coral `#E77C72` are reserved for state and emphasis. Graphite background
-  is `#0A0C0B`.
+  generic glow/gradient card treatment. Phosphor `#38BDF8`, amber `#E8B34B`,
+  and coral `#F0716A` are reserved for state and emphasis. Background is
+  `#070B12` (`void`) with `#0C1220` panels.
+* **Live panels:** a feed-health strip (per-feed status, last poll, ingested
+  count), a watchlist (indicators stored in `localStorage`; matches are marked
+  in the stream and can raise browser notifications, capped per burst), and a
+  trends panel (top countries/ASNs and hourly volume derived from the loaded
+  events) sit alongside the existing views and update from the same state.
 * **Synchronized selection:** selecting in the stream, globe, timeline, or
   inspector pagination keeps the other views on the same event. The stream
   moves to the selected event's page and scrolls it into view.
@@ -141,17 +158,18 @@ Browser
 app/ components/ lib/             Next.js dashboard and shared client logic
 lib/api.ts                        typed API client + snake_case → camelCase mapping
 lib/api.test.ts                   client mapping, pagination, errors, timeout tests
-lib/useOrbitalData.ts             page data hook (loading/ready/error, no fallback)
+lib/useOrbitalData.ts             page data hook (loading/ready/error, SSE buffer + reconnect refetch)
+lib/trends.ts / watchlist.ts       trends aggregation; watchlist storage + matching
 lib/utils.ts / utils.test.ts      filters, metrics, timeline, geo, URL safety
 backend/app/main.py               FastAPI app factory, request IDs, security headers
-backend/app/api/                  health, events, stats, sources routes; filter caps
+backend/app/api/                  health, events (+SSE stream), stats, sources, feeds/health routes
 backend/app/core/                 config, errors, logging, normalization
 backend/app/db/                   engine/session, UTC type, declarative base
 backend/app/models/               Source, ThreatEvent, enums, constraints, indexes
 backend/app/schemas/              Pydantic v2 public and ingestion schemas
-backend/app/services/             query/filter/stats/source/ingestion logic
+backend/app/services/             query/filter/stats/source/ingestion logic; live_feed poller + SSE hub
 backend/app/seed.py               deterministic simulation seed CLI
-backend/app/tests/                69 backend tests
+backend/app/tests/                87 backend tests
 backend/alembic/versions/         20261019_0001 initial, 20261027_0002 unique reference
 docker-compose.yml                PostgreSQL + API (+ optional frontend profile)
 .env.example                      documented environment template
@@ -298,6 +316,8 @@ Base URL: `http://localhost:8000`. Interactive docs: `/docs`; OpenAPI:
 | GET | `/api/v1/events/{event_id}` | One event; `404 event_not_found` when absent. |
 | GET | `/api/v1/stats` | Data-derived aggregates for the full dataset or the supplied filters. |
 | GET | `/api/v1/sources` | Registered sources with lifetime event counts (not filtered). |
+| GET | `/api/v1/events/stream` | Server-sent events: `new-event` messages carry one newly ingested event (same shape as `GET /events/{event_id}`), with `: connected` on connect and `: heartbeat` every 15s. Capped at 500 subscribers (`503 service_unavailable` beyond). |
+| GET | `/api/v1/feeds/health` | Per-feed live-poller status: `never_polled`/`ok`/`error`, last poll time, fetched/created counts. In-memory; resets on restart. |
 
 ### Event list parameters
 
@@ -411,9 +431,14 @@ it through pydantic-settings.
 | `DATABASE_URL` | dev PostgreSQL URL | SQLAlchemy URL for API, Alembic, and seed. Compose overrides the host with `db`. |
 | `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Exact browser origins. Wildcards are rejected. |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `orbital` / dev-only | Compose database credentials. |
-| `SEED_SIMULATION` | `1` (Compose only) | Compose startup toggle for the seed. |
+| `SEED_SIMULATION` | `0` (Compose only) | Compose startup toggle for the seed (`1` = migrate + seed on container start, local demo only). |
 | `SEED_COUNT` | `72` (Compose only) | Compose seed size (1–500). |
 | `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | Browser-visible API URL. Never put secrets in `NEXT_PUBLIC_*`. |
+| `LIVE_FEED_ENABLED` | `false` | Enable the CINSScore/Tor/Feodo poller + SSE stream. Single-instance only. |
+| `LIVE_FEED_POLL_SECONDS` | `300` | Feed poll interval; minimum 30. |
+| `ABUSEIPDB_API_KEY` | _(unset)_ | Optional AbuseIPDB key: confidence scores drive live-event severity. |
+| `RATE_LIMIT_PER_MINUTE` | `300` | Per-client-IP fixed-window limit for `/api/` (skipped in tests). |
+| `TRUST_PROXY_HEADERS` | `false` | Trust the last `X-Forwarded-For` hop. Enable only behind a proxy that appends it. |
 
 Repository credentials are development-only. Do not reuse them outside a
 developer workstation.
@@ -438,6 +463,15 @@ developer workstation.
 * Next.js sends `X-Content-Type-Options`, `X-Frame-Options`,
   `Referrer-Policy`, `Permissions-Policy`, and `Cross-Origin-Opener-Policy`;
   the `X-Powered-By` header is disabled.
+* Per-IP fixed-window rate limiting on `/api/` (default 300/min, `429
+  rate_limited`): expired windows are pruned (never a global reset), and with
+  `TRUST_PROXY_HEADERS` the proxy-appended last hop is used, not the
+  client-controlled first hop. In-process counter: move to a shared store
+  when running more than one API instance.
+* Live-feed fetches are size-capped (10 MB), follow redirects only to the
+  same host over HTTPS, and per-record ingest failures are skipped and
+  logged without aborting the batch; IPs are marked seen only after a
+  successful ingest of the attempted batch.
 * API container runs as an unprivileged UID and does not migrate/seed itself.
 
 ## Tests and checks
@@ -461,26 +495,46 @@ reference), filtering/pagination/sorting, filter cardinality, stats scope,
 sources, health, CORS, request-ID sanitization, security headers (including
 on 500 responses), database failure mapping, error envelopes, migration
 up/down including the partial unique index, and seed
-determinism/idempotence/production guard/non-simulation overwrite refusal.
+determinism/idempotence/production guard/non-simulation overwrite refusal,
+live-feed parsers, Feodo/IP ingest deduplication and per-record failure
+isolation, poll-loop seen/cap retry behavior, SSE hub cap, and the
+feeds-health/stream endpoints.
 
 Frontend coverage includes snake_case → camelCase mapping (including primary
 location and invalid-coordinate rejection), query serialization, timeout/abort/
 network/HTTP error mapping, malformed pagination, the 1,000-record safety cap,
 truncation reporting, filter/search behavior, geo validity and primary-location
 fallback, paired/single-point/no-geo metrics, newest/oldest/severity sorting,
-timeline windows and buckets, relative time, and external URL safety.
+timeline windows and buckets, relative time, external URL safety, trends
+aggregation (unknown-country exclusion, ASN normalization), and watchlist
+load normalization/matching.
 
-## Verification status (2026-12-20)
+### CI workflow
 
-Verified locally (automated checks re-run 2026-12-20; browser and interaction
+GitHub Actions (`.github/workflows/ci.yml`) runs on push and pull requests to
+`main`, on `ubuntu-latest`:
+
+* **backend** - Python 3.12, installs `backend/requirements-dev.txt` plus
+  `pip-audit`, runs `pytest app/tests -q`, then
+  `pip-audit -r requirements.txt`.
+* **frontend** - Node 22, `npm ci`, then `lint`, `typecheck`, `test`, `build`
+  (with `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000`), and
+  `npm audit --audit-level=high`.
+
+CI uses SQLite for the backend suite; it does not exercise PostgreSQL,
+Docker Compose, or the live feeders (no network keys), so those remain
+manual/local checks below.
+
+## Verification status (2026-12-22)
+
+Verified locally (automated checks re-run 2026-12-22; browser and interaction
 checks last run 2026-10-27):
 
 * Backend: **87 passed** against SQLite in-memory; Alembic upgrade/downgrade
   including `20261027_0002` verified against SQLite.
-* Frontend: **41 passed**, `npm run typecheck`, `npm run lint`, and
-  `npm run build` all pass. `npm audit --omit=dev` reports **0 vulnerabilities**;
-  full `npm audit` reports 5 moderate advisories in the ESLint 8 dev-tool chain
-  (no high/critical; clearing them requires ESLint 10 / Next 16).
+* Frontend: **48 passed**, `npm run typecheck`, `npm run lint`, and
+  `npm run build` all pass. `npm audit` (production and full) reports
+  **0 vulnerabilities**.
 * Production build served with `next start` + uvicorn: desktop (1280px),
   tablet (768px), mobile (390px), and small mobile (320px) layouts checked with
   no horizontal page overflow; no console exceptions in the captured runs.
@@ -492,6 +546,11 @@ checks last run 2026-10-27):
 * API smoke tests: health, pagination, severity filter, newest/oldest sort,
   search, detail, stats `all_events`/`filtered`, sources, `404`/`422` envelopes,
   CORS allow/deny, and `Z`-suffixed UTC timestamps.
+* Live-path smoke against uvicorn + `next start` (seeded SQLite): security
+  headers on API responses, `/feeds/health` payload, SSE
+  `GET /events/stream` connecting with `: connected`, and the dashboard page
+  serving 200 with a CSP header. The poller itself was not run against the
+  real feeds (disabled by default; no AbuseIPDB key on this machine).
 
 **Not verified locally:**
 
@@ -517,7 +576,8 @@ checks last run 2026-10-27):
   is set: single-instance only (per-process seen-sets, in-memory feed health,
   and SSE fan-out), so multi-worker/multi-instance deployments need leader
   election and a shared pub/sub. There is no HTTP ingestion endpoint.
-* No authentication/authorization, rate limiting, or multi-tenant access.
+* No authentication/authorization or multi-tenant access. (Per-IP rate
+  limiting on `/api/` does exist; see Security controls.)
 * No automatic IP-to-geolocation or inferred routes. A missing coordinate stays
   missing; the UI says so.
 * Real-time push is SSE-only (single instance) and there is no server-side
@@ -561,3 +621,8 @@ checks last run 2026-10-27):
     the fallback remains usable.
 11. Stop the API and reload; confirm the error screen shows code/status/request
     ID and **Retry connection** only. Do not expect synthetic data.
+12. With `LIVE_FEED_ENABLED=true`, confirm the feed-health strip leaves
+    `never_polled`, `/api/v1/feeds/health` reports `ok` per feed, and new
+    public-intel events appear in the stream without a reload (SSE). Stop and
+    restart the API mid-stream; confirm the dashboard reconciles on reconnect
+    instead of showing a gap.
