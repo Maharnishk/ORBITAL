@@ -8,7 +8,7 @@ metrics. A FastAPI + SQLAlchemy service serves the data from PostgreSQL.
 ![ORBITAL dashboard showing the threat globe, filter panel, event stream, inspector, metrics, and activity timeline](docs/orbital-dashboard.png)
 
 *Dashboard against the deterministic simulation seed, shown in the default
-last-7-days window (52 of 72 events in range). No external feeds are connected.*
+last-7-days window (52 of 72 events in range). Live feeds are disabled in this capture.*
 
 The current revision is the **Phase 06 engineering and QA pass**: the interface
 keeps its graphite-black / phosphor-green identity while removing generic
@@ -16,8 +16,10 @@ dashboard decoration, tightening data-integrity and security behavior, and
 verifying the loading, empty, error, reduced-motion, mobile, and no-WebGL states.
 
 > **What this is not:** ORBITAL does not claim that a feed entry proves an
-> attack. It has no live public-feed adapters, no HTTP ingest endpoint, no
-> authentication, and no automatic IP geolocation. The only bundled data is an
+> attack. It has optional live public-feed adapters (CINSScore, Tor exit list,
+> Feodo Tracker; disabled by default via `LIVE_FEED_ENABLED`), no HTTP ingest
+> endpoint, no authentication, and no automatic IP geolocation for simulated
+> records (live-feed IPs are enriched via ip-api when available). The only bundled data is an
 > explicit deterministic **simulation** seed. Public-intel and observed records
 > are supported by the schema, but none are shipped in this repository.
 
@@ -441,11 +443,11 @@ developer workstation.
 ## Tests and checks
 
 ```powershell
-# Backend (69 tests, SQLite in-memory)
+# Backend (87 tests, SQLite in-memory)
 cd backend
 .\.venv\Scripts\python.exe -m pytest
 
-# Frontend (41 tests: 14 API client + 27 utilities)
+# Frontend (48 tests: 14 API client + 27 utilities + 3 trends + 4 watchlist)
 npm test
 npm run typecheck
 npm run lint
@@ -473,7 +475,7 @@ timeline windows and buckets, relative time, and external URL safety.
 Verified locally (automated checks re-run 2026-12-20; browser and interaction
 checks last run 2026-10-27):
 
-* Backend: **69 passed** against SQLite in-memory; Alembic upgrade/downgrade
+* Backend: **87 passed** against SQLite in-memory; Alembic upgrade/downgrade
   including `20261027_0002` verified against SQLite.
 * Frontend: **41 passed**, `npm run typecheck`, `npm run lint`, and
   `npm run build` all pass. `npm audit --omit=dev` reports **0 vulnerabilities**;
@@ -511,17 +513,20 @@ checks last run 2026-10-27):
 
 ## Limitations and not in scope
 
-* No live public-feed adapters, polling workers, or HTTP ingestion endpoint.
-  `public-intel` and `observed` are supported data origins, not shipped feeds.
+* Live feeds (CINSScore, Tor, Feodo) poll in-process when `LIVE_FEED_ENABLED`
+  is set: single-instance only (per-process seen-sets, in-memory feed health,
+  and SSE fan-out), so multi-worker/multi-instance deployments need leader
+  election and a shared pub/sub. There is no HTTP ingestion endpoint.
 * No authentication/authorization, rate limiting, or multi-tenant access.
 * No automatic IP-to-geolocation or inferred routes. A missing coordinate stays
   missing; the UI says so.
-* No real-time push (WebSocket/SSE) and no server-side pagination in the
-  dashboard; the client fetches up to 1,000 records and states when that is
-  partial.
-* No source liveness/staleness feed poller. Source-level trust and provenance
-  are displayed as reported, not independently validated.
-* No CI configuration is included; the commands above are the expected gate.
+* Real-time push is SSE-only (single instance) and there is no server-side
+  pagination in the dashboard; the client fetches up to 1,000 records and
+  states when that is partial.
+* Feed health is reported from the in-memory poller state (`/feeds/health`)
+  and resets on restart. Source-level trust and provenance are displayed as
+  reported, not independently validated.
+* CI (`.github/workflows/ci.yml`) runs the backend/frontend gates above on push/PR to `main`.
 
 ## Troubleshooting
 

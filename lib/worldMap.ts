@@ -85,14 +85,14 @@ export function createEarthTextures(width = 2048, height = 1024): EarthTextures 
   if (ctx && rctx) {
     // Deep ocean base gradient
     const oceanGrad = ctx.createLinearGradient(0, 0, 0, height);
-    oceanGrad.addColorStop(0, '#070b0a');
-    oceanGrad.addColorStop(0.5, '#09100e');
-    oceanGrad.addColorStop(1, '#060908');
+    oceanGrad.addColorStop(0, '#05070c');
+    oceanGrad.addColorStop(0.5, '#080d15');
+    oceanGrad.addColorStop(1, '#04060a');
     ctx.fillStyle = oceanGrad;
     ctx.fillRect(0, 0, width, height);
 
     // Subtle ocean tactical grid dots every 10°
-    ctx.fillStyle = 'rgba(72, 108, 86, 0.22)';
+    ctx.fillStyle = 'rgba(100, 140, 175, 0.18)';
     for (let lat = -80; lat <= 80; lat += 10) {
       for (let lon = -180; lon < 180; lon += 10) {
         const [gx, gy] = projectXY(lon, lat, width, height);
@@ -111,12 +111,12 @@ export function createEarthTextures(width = 2048, height = 1024): EarthTextures 
     for (const f of land.features) {
       if (f.geometry) traceGeometry(ctx, f.geometry, width, height);
     }
-    ctx.fillStyle = '#141e18';
+    ctx.fillStyle = '#263d5c';
     ctx.fill('evenodd');
 
     // Clip to land for a subtle tactical dot-matrix texture inside continents
     ctx.clip('evenodd');
-    ctx.fillStyle = 'rgba(183, 243, 151, 0.08)';
+    ctx.fillStyle = 'rgba(148, 184, 216, 0.14)';
     const step = 6;
     for (let y = 0; y < height; y += step) {
       for (let x = 0; x < width; x += step) {
@@ -150,7 +150,7 @@ export function createEarthTextures(width = 2048, height = 1024): EarthTextures 
         prevLon = lon;
       }
     }
-    ctx.strokeStyle = 'rgba(104, 146, 114, 0.35)';
+    ctx.strokeStyle = 'rgba(110, 150, 190, 0.32)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -171,7 +171,7 @@ export function createEarthTextures(width = 2048, height = 1024): EarthTextures 
         prevLon = lon;
       }
     }
-    ctx.strokeStyle = 'rgba(130, 188, 142, 0.58)';
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
     ctx.lineWidth = 1.25;
     ctx.stroke();
   }

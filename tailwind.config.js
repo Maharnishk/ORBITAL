@@ -4,16 +4,16 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        void: '#0A0C0B',
-        panel: '#111512',
-        elevated: '#171C18',
-        border: '#292F2A',
-        strong: '#5F675F',
-        primary: '#E6E9E3',
-        secondary: '#929A91',
-        phosphor: '#B7F397',
-        amber: '#E6B566',
-        coral: '#E77C72',
+        void: '#070B12',
+        panel: '#0C1220',
+        elevated: '#111A2B',
+        border: '#1E2B3F',
+        strong: '#54677F',
+        primary: '#E8EEF6',
+        secondary: '#93A5BC',
+        phosphor: '#38BDF8',
+        amber: '#E8B34B',
+        coral: '#F0716A',
       },
       fontFamily: {
         sans: ['var(--font-inter)', 'Inter', 'Geist', 'system-ui', 'sans-serif'],

@@ -54,6 +54,9 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-orbital}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env (see .env.example)}@db:5432/${POSTGRES_DB:-orbital}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       SEED_SIMULATION: ${SEED_SIMULATION:-0}
+      LIVE_FEED_ENABLED: ${LIVE_FEED_ENABLED:-false}
+      LIVE_FEED_POLL_SECONDS: ${LIVE_FEED_POLL_SECONDS:-300}
+      ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
       SEED_COUNT: ${SEED_COUNT:-72}
     # Development startup only. `docker compose run --rm api <command>`
     # replaces this command, so manual alembic/seed commands have no hidden

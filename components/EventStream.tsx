@@ -15,9 +15,10 @@ interface Props {
   onSelect: (id: string) => void;
   sort: EventSort;
   onSortChange: (sort: EventSort) => void;
+  watchedIds?: ReadonlySet<string>;
 }
 
-export default function EventStream({ events, sources, selectedId, onSelect, sort, onSortChange }: Props) {
+export default function EventStream({ events, sources, selectedId, onSelect, sort, onSortChange, watchedIds }: Props) {
   const [page, setPage] = useState(0);
   const itemRefs = useRef(new Map<string, HTMLLIElement>());
   const sourceNames = useMemo(
@@ -105,6 +106,11 @@ export default function EventStream({ events, sources, selectedId, onSelect, sor
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline gap-2">
                         <span className="min-w-0 font-mono text-[12px] text-primary truncate">{e.indicator}</span>
+                        {watchedIds?.has(e.id) && (
+                          <span className="shrink-0 rounded border border-phosphor/50 px-1 font-mono text-[9px] tracking-wider text-phosphor">
+                            WATCHED
+                          </span>
+                        )}
                         <span className="ml-auto shrink-0 whitespace-nowrap font-mono text-[10.5px] text-secondary tabular-nums">{timeAgo(e.timestamp)}</span>
                       </span>
                       <span className="block text-[12px] text-secondary truncate mt-0.5">{e.title}</span>

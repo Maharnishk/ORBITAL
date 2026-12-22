@@ -1,16 +1,20 @@
 'use client';
 import dynamic from 'next/dynamic';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import EventInspector from '@/components/EventInspector';
 import EventStream from '@/components/EventStream';
+import FeedHealth from '@/components/FeedHealth';
 import FilterPanel, { DEFAULT_FILTERS } from '@/components/FilterPanel';
 import MetricsStrip from '@/components/MetricsStrip';
 import Timeline from '@/components/Timeline';
+import TrendsPanel from '@/components/TrendsPanel';
+import WatchlistBar from '@/components/WatchlistBar';
 import TopNav, { type ConnectionStatus } from '@/components/TopNav';
 import { ORBITAL_API_BASE_URL } from '@/lib/api';
 import type { EventSort, FilterState, ThreatEvent, ThreatSource } from '@/lib/types';
 import { useOrbitalData } from '@/lib/useOrbitalData';
+import { loadWatchlist, matchesWatchlist, saveWatchlist } from '@/lib/watchlist';
 import { applyFilters, sortEvents, timeWindowLabel } from '@/lib/utils';
 
 const GlobePanel = dynamic(() => import('@/components/Globe'), {
@@ -142,7 +146,46 @@ function Dashboard({
   loadedAt: number;
 }) {
   const [filters, setFilters] = useState<FilterState>(() => DEFAULT_FILTERS(sources));
+  const [watched, setWatched] = useState<string[]>(() => loadWatchlist());
   const [selectedId, setSelectedId] = useState<string | null>(events[0]?.id ?? null);
+
+  useEffect(() => saveWatchlist(watched), [watched]);
+
+  const watchedIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (watched.length) {
+      for (const event of events) {
+        if (matchesWatchlist(event.indicator, watched)) ids.add(event.id);
+      }
+    }
+    return ids;
+  }, [events, watched]);
+
+  // Notify when a newly arrived (live) event matches the watchlist.
+  const seenEventIds = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const previous = seenEventIds.current;
+    seenEventIds.current = new Set(events.map((e) => e.id));
+    if (!previous || !watched.length || typeof Notification === 'undefined') return;
+    if (Notification.permission !== 'granted') return;
+    let notified = 0;
+    for (const event of events) {
+      if (notified >= 5) break;
+      if (!previous.has(event.id) && matchesWatchlist(event.indicator, watched)) {
+        try {
+          // Some mobile browsers throw without a service worker; never let a
+          // notification failure break the dashboard.
+          new Notification(`ORBITAL watchlist hit: ${event.indicator}`, {
+            body: event.title,
+            tag: event.id,
+          });
+          notified += 1;
+        } catch {
+          break;
+        }
+      }
+    }
+  }, [events, watched]);
   const [sort, setSort] = useState<EventSort>('newest');
 
   const filtered = useMemo(
@@ -228,6 +271,7 @@ function Dashboard({
         </div>
       )}
       <MetricsStrip events={filtered} timeLabel={timeLabel} />
+      <FeedHealth />
 
       <main className="mx-auto max-w-[1440px] px-4 py-4 space-y-4">
         <h1 className="sr-only">ORBITAL threat-intelligence dashboard</h1>
@@ -238,6 +282,7 @@ function Dashboard({
           anchor={loadedAt}
           sources={sources}
         />
+        <WatchlistBar watched={watched} onChange={setWatched} />
 
         {events.length === 0 && (
           <section className="rounded-lg border border-border bg-panel px-4 py-3">
@@ -279,6 +324,7 @@ function Dashboard({
               onSelect={setSelectedId}
               sort={sort}
               onSortChange={setSort}
+              watchedIds={watchedIds}
             />
           </div>
 
@@ -287,7 +333,7 @@ function Dashboard({
             <Timeline events={filtered} filters={filters} anchor={loadedAt} onPick={setSelectedId} />
           </div>
 
-          <div className="min-w-0">
+          <div className="min-w-0 space-y-4">
             <EventInspector
               event={selected}
               source={selectedSource}
@@ -295,6 +341,7 @@ function Dashboard({
               onNext={() => step(1)}
               position={selIndex >= 0 ? `${selIndex + 1} / ${sorted.length}` : '0 / 0'}
             />
+            <TrendsPanel events={filtered} />
           </div>
 
           <div className="xl:hidden lg:col-span-2 min-w-0">
@@ -305,6 +352,7 @@ function Dashboard({
               onSelect={setSelectedId}
               sort={sort}
               onSortChange={setSort}
+              watchedIds={watchedIds}
             />
           </div>
         </div>
@@ -315,8 +363,8 @@ function Dashboard({
             {events.length} loaded / {total} total · anchored {new Date(loadedAt).toISOString()}
           </span>
           <span>
-            Origins in view: {origins.length ? origins.join(', ') : 'none'} · no external feed adapters enabled ·
-            simulation records are never verified.
+            Origins in view: {origins.length ? origins.join(', ') : 'none'} · live feeds: CINSScore · Tor · Feodo
+            (see feed health above) · simulation records are never verified.
           </span>
         </footer>
       </main>

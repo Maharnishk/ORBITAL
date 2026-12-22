@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     # trusting it from direct clients would let callers spoof their bucket.
     trust_proxy_headers: bool = False
 
+    # Live public-feed ingestion (CINSScore + Tor exit list) -> SSE stream.
+    live_feed_enabled: bool = False
+    live_feed_poll_seconds: int = 300
+    # Optional: enables AbuseIPDB confidence scores (free key) for live IPs.
+    abuseipdb_api_key: str | None = None
+
     @model_validator(mode="after")
     def _reject_dev_defaults_in_production(self) -> "Settings":
         if self.environment == "production" and "orbital_dev_only" in self.database_url:
@@ -54,6 +60,8 @@ class Settings(BaseSettings):
             )
         if self.rate_limit_per_minute < 1:
             raise ValueError("rate_limit_per_minute must be at least 1")
+        if self.live_feed_poll_seconds < 30:
+            raise ValueError("live_feed_poll_seconds must be at least 30")
         return self
 
     @field_validator("log_level")

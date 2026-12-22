@@ -46,6 +46,9 @@ function EarthSphere() {
         roughnessMap={textures.roughnessMap}
         roughness={0.96}
         metalness={0.02}
+        emissive="#ffffff"
+        emissiveMap={textures.map}
+        emissiveIntensity={0.42}
       />
     </mesh>
   );
@@ -71,10 +74,10 @@ function VectorGeography() {
   return (
     <group>
       <lineSegments geometry={borderGeom}>
-        <lineBasicMaterial color="#3c5442" transparent opacity={0.32} depthWrite={false} />
+        <lineBasicMaterial color="#33506E" transparent opacity={0.5} depthWrite={false} />
       </lineSegments>
       <lineSegments geometry={coastGeom}>
-        <lineBasicMaterial color="#6ea37b" transparent opacity={0.58} depthWrite={false} />
+        <lineBasicMaterial color="#7DD3FC" transparent opacity={0.85} depthWrite={false} />
       </lineSegments>
     </group>
   );
@@ -108,7 +111,7 @@ function Graticule() {
   useEffect(() => () => geom.dispose(), [geom]);
   return (
     <lineSegments geometry={geom}>
-      <lineBasicMaterial color="#2f3d33" transparent opacity={0.32} depthWrite={false} />
+      <lineBasicMaterial color="#1B2A3D" transparent opacity={0.32} depthWrite={false} />
     </lineSegments>
   );
 }
@@ -135,11 +138,11 @@ function Atmosphere() {
           void main() {
             vec3 viewDir = normalize(vViewPos);
             float intensity = pow(clamp(0.56 - dot(vNormal, viewDir), 0.0, 1.0), 4.2);
-            gl_FragColor = vec4(glowColor, intensity * 0.42);
+            gl_FragColor = vec4(glowColor, intensity * 0.18);
           }
         `,
         uniforms: {
-          glowColor: { value: new THREE.Color('#8be0a4') },
+          glowColor: { value: new THREE.Color('#38BDF8') },
         },
         blending: THREE.AdditiveBlending,
         side: THREE.BackSide,
@@ -169,11 +172,11 @@ function Atmosphere() {
           void main() {
             vec3 viewDir = normalize(vViewPos);
             float rim = pow(clamp(1.0 - max(dot(vNormal, viewDir), 0.0), 0.0, 1.0), 3.8);
-            gl_FragColor = vec4(rimColor, rim * 0.24);
+            gl_FragColor = vec4(rimColor, rim * 0.10);
           }
         `,
         uniforms: {
-          rimColor: { value: new THREE.Color('#b7f397') },
+          rimColor: { value: new THREE.Color('#38BDF8') },
         },
         blending: THREE.AdditiveBlending,
         side: THREE.FrontSide,
@@ -230,7 +233,7 @@ function Starfield({ count = 420 }: { count?: number }) {
   useEffect(() => () => geom.dispose(), [geom]);
   return (
     <points geometry={geom}>
-      <pointsMaterial color="#6e8274" size={0.032} sizeAttenuation transparent opacity={0.35} depthWrite={false} />
+      <pointsMaterial color="#5B7A94" size={0.032} sizeAttenuation transparent opacity={0.35} depthWrite={false} />
     </points>
   );
 }
@@ -399,7 +402,7 @@ const ThreatArc = memo(function ThreatArc({
         <>
           <mesh position={startMarkerPos}>
             <sphereGeometry args={[0.015, 12, 12]} />
-            <meshBasicMaterial color="#e6e9e3" />
+            <meshBasicMaterial color="#E8EEF6" />
           </mesh>
           <mesh position={endMarkerPos}>
             <sphereGeometry args={[0.018, 12, 12]} />
@@ -485,7 +488,7 @@ function SelectionReticle({ pos }: { pos: [number, number, number] }) {
   return (
     <mesh quaternion={quat}>
       <ringGeometry args={[0.032, 0.04, 32]} />
-      <meshBasicMaterial color="#B7F397" side={THREE.DoubleSide} transparent opacity={0.95} depthWrite={false} />
+      <meshBasicMaterial color="#38BDF8" side={THREE.DoubleSide} transparent opacity={0.95} depthWrite={false} />
     </mesh>
   );
 }
@@ -509,7 +512,7 @@ const Markers = memo(function Markers({
     <group>
       {clusters.map((cluster, idx) => {
         const { key, pos, primaryEvent, severity, events, containsSelected, containsHovered } = cluster;
-        const color = containsSelected ? '#B7F397' : SEVERITY_COLORS[severity];
+        const color = containsSelected ? '#38BDF8' : SEVERITY_COLORS[severity];
         const sizeBoost = Math.min(0.014, (events.length - 1) * 0.0022);
         const radius = (containsSelected ? 0.021 : 0.013) + sizeBoost;
         const isHigh = severity === 'critical' || severity === 'high';
@@ -753,8 +756,8 @@ function Scene({
   return (
     <>
       <ambientLight intensity={1.05} />
-      <directionalLight position={[4, 2.5, 4]} intensity={1.1} color="#e6f2e8" />
-      <directionalLight position={[-4, -2, -3]} intensity={0.35} color="#4d7c5b" />
+      <directionalLight position={[4, 2.5, 4]} intensity={1.1} color="#E8EEF6" />
+      <directionalLight position={[-4, -2, -3]} intensity={0.35} color="#256B8A" />
       <Starfield />
       <EarthSphere />
       <Graticule />
@@ -961,7 +964,7 @@ export default function GlobePanel({
         )}
       </div>
 
-      <div ref={containerRef} className="relative h-[420px] lg:h-[520px] bg-[#070a09]">
+      <div ref={containerRef} className="relative h-[420px] lg:h-[520px] bg-[#05070D]">
         {!mounted || noWebgl ? (
           <div className="absolute inset-0 grid place-items-center p-8 text-center">
             <div>
@@ -1002,7 +1005,7 @@ export default function GlobePanel({
                 camera={{ position: CAMERA_HOME, fov: 40 }}
                 dpr={[1, 2]}
                 gl={{ antialias: true, alpha: false, powerPreference: 'high-performance' }}
-                onCreated={({ gl }) => gl.setClearColor('#070a09')}
+                onCreated={({ gl }) => gl.setClearColor('#05070D')}
               >
                 <Scene
                   events={events}

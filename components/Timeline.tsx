@@ -50,7 +50,7 @@ export default function Timeline({ events, filters, anchor, onPick }: Props) {
                 className="block w-full rounded-sm"
                 style={{
                   height: `${Math.max(6, (b.count / max) * 100)}%`,
-                  background: b.crit > 0 ? '#E6B566' : '#5F675F',
+                  background: b.crit > 0 ? '#E8B34B' : '#54677F',
                   opacity: b.count ? 1 : 0.25,
                 }}
               />

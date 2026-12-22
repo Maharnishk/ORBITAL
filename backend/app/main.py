@@ -5,19 +5,22 @@ explicitly (alembic) and simulation data must be loaded explicitly
 (`python -m app.seed`).
 """
 
+import asyncio
 import logging
 import re
 import time
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import events, health, sources, stats
+from app.api.routes import events, feeds, health, sources, stats
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.services.live_feed import poll_live_feeds
 
 logger = logging.getLogger("app.request")
 
@@ -54,6 +57,20 @@ def create_app() -> FastAPI:
     configure_logging(settings.log_level)
 
     is_production = settings.environment == "production"
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        task = (
+            asyncio.create_task(poll_live_feeds(settings))
+            if settings.live_feed_enabled
+            else None
+        )
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
@@ -61,6 +78,7 @@ def create_app() -> FastAPI:
         docs_url=None if is_production else "/docs",
         redoc_url=None,
         openapi_url=None if is_production else "/openapi.json",
+        lifespan=lifespan,
     )
 
     # Fixed-window per-IP counters for /api/ (see Settings.rate_limit_per_minute).
@@ -85,13 +103,18 @@ def create_app() -> FastAPI:
             ):
                 window = int(time.time() // 60)
                 if len(rate_buckets) > 10000:
-                    rate_buckets.clear()
+                    # Prune only expired windows; clearing all buckets would
+                    # reset every client's counter, incl. an attacker's.
+                    for stale in [k for k in rate_buckets if k[1] < window]:
+                        del rate_buckets[stale]
                 client_ip = request.client.host if request.client else "unknown"
                 if settings.trust_proxy_headers:
                     forwarded = request.headers.get("X-Forwarded-For", "")
-                    first_hop = forwarded.split(",")[0].strip()
-                    if first_hop:
-                        client_ip = first_hop
+                    # Last hop is the one appended by our proxy; earlier hops
+                    # are client-controlled.
+                    last_hop = forwarded.split(",")[-1].strip()
+                    if last_hop:
+                        client_ip = last_hop
                 key = (client_ip, window)
                 rate_buckets[key] = rate_buckets.get(key, 0) + 1
                 if rate_buckets[key] > settings.rate_limit_per_minute:
@@ -160,6 +183,7 @@ def create_app() -> FastAPI:
     app.include_router(events.router, prefix=settings.api_v1_prefix)
     app.include_router(stats.router, prefix=settings.api_v1_prefix)
     app.include_router(sources.router, prefix=settings.api_v1_prefix)
+    app.include_router(feeds.router, prefix=settings.api_v1_prefix)
 
     return app
 

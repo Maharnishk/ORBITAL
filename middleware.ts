@@ -8,7 +8,12 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 let apiOrigin = '';
 try {
-  apiOrigin = new URL(process.env.NEXT_PUBLIC_API_BASE_URL || '').origin;
+  // Mirror the client default (lib/api.ts) outside production, otherwise CSP
+  // blocks the API on a fresh clone where the env var is unset. Production
+  // builds fail without the origin (see next.config), so '' is safe there.
+  const configured =
+    process.env.NEXT_PUBLIC_API_BASE_URL || (isProduction ? '' : 'http://localhost:8000');
+  apiOrigin = new URL(configured).origin;
 } catch {
   apiOrigin = '';
 }

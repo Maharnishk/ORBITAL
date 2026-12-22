@@ -9,7 +9,7 @@ const BADGE: Record<string, string> = {
   info: 'border-secondary/40 text-secondary',
   low: 'border-phosphor/40 text-phosphor',
   medium: 'border-amber/40 text-amber',
-  high: 'border-[#E8934A]/50 text-[#E8934A]',
+  high: 'border-[#F08A3C]/50 text-[#F08A3C]',
   critical: 'border-coral/50 text-coral',
 };
 
@@ -44,6 +44,33 @@ export default function EventInspector({ event, source, onPrev, onNext, position
     url: null,
   };
   const sourceLink = safeExternalUrl(event.sourceUrl) ?? safeExternalUrl(src.url);
+  const otxType =
+    event.indicatorType === 'ipv4'
+      ? 'IPv4'
+      : event.indicatorType === 'domain'
+        ? 'domain'
+        : event.indicatorType === 'url'
+          ? 'URL'
+          : event.indicatorType === 'asn'
+            ? 'ASN'
+            : event.indicator.length === 32
+              ? 'MD5'
+              : event.indicator.length === 40
+                ? 'SHA1'
+                : 'SHA256';
+  const lookups = [
+    {
+      label: 'VirusTotal',
+      href: `https://www.virustotal.com/gui/search/${encodeURIComponent(event.indicator)}`,
+    },
+    ...(event.indicatorType === 'ipv4'
+      ? [{ label: 'AbuseIPDB', href: `https://www.abuseipdb.com/check/${encodeURIComponent(event.indicator)}` }]
+      : []),
+    {
+      label: 'AlienVault OTX',
+      href: `https://otx.alienvault.com/indicator/${otxType}/${encodeURIComponent(event.indicator)}`,
+    },
+  ];
   const rawSourceUrl = event.sourceUrl ?? src.url;
   const firstSeen = event.provenance.firstSeen;
   const lastSeen = event.provenance.lastSeen;
@@ -208,6 +235,22 @@ export default function EventInspector({ event, source, onPrev, onNext, position
                     {rawSourceUrl ? 'Not displayed — stored value is not a valid http(s) URL' : 'Not provided by source'}
                   </span>
                 )}
+              </dd>
+            </div>
+            <div className="flex gap-2 px-2.5 py-1.5">
+              <dt className="w-24 shrink-0 text-secondary">External lookup</dt>
+              <dd className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+                {lookups.map((link) => (
+                  <a
+                    key={link.label}
+                    href={link.href}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="focus-ring rounded border border-border bg-elevated px-1.5 py-0.5 font-mono text-[10.5px] text-phosphor hover:border-phosphor/50"
+                  >
+                    {link.label} ↗
+                  </a>
+                ))}
               </dd>
             </div>
           </dl>

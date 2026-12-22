@@ -91,11 +91,11 @@ export interface FilterState {
 export const SEVERITIES: Severity[] = ['info', 'low', 'medium', 'high', 'critical'];
 
 export const SEVERITY_COLORS: Record<Severity, string> = {
-  info: '#929A91',
-  low: '#B7F397',
-  medium: '#E6B566',
-  high: '#E8934A',
-  critical: '#E77C72',
+  info: '#93A5BC',
+  low: '#38BDF8',
+  medium: '#E8B34B',
+  high: '#F08A3C',
+  critical: '#F0716A',
 };
 
 export type EventSort = 'newest' | 'oldest' | 'severity';

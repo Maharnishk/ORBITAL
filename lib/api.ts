@@ -282,6 +282,39 @@ export async function fetchSources(options: RequestOptions = {}): Promise<ApiSou
   return request<ApiSourceList>('/api/v1/sources', {}, options);
 }
 
+/**
+ * Subscribe to live-ingested events over SSE. EventSource reconnects on its
+ * own; on reconnect (but not first connect) `onReconnect` fires so the caller
+ * can refetch and reconcile events ingested during the gap.
+ * Returns an unsubscribe function.
+ */
+export function subscribeLiveEvents(
+  onEvent: (event: ThreatEvent) => void,
+  onReconnect?: () => void
+): () => void {
+  if (typeof EventSource === 'undefined') return () => undefined;
+  const source = new EventSource(`${ORBITAL_API_BASE_URL}/api/v1/events/stream`);
+  let opened = false;
+  source.addEventListener('open', () => {
+    if (opened) onReconnect?.();
+    opened = true;
+  });
+  source.addEventListener('new-event', (message) => {
+    try {
+      const parsed = JSON.parse((message as MessageEvent).data) as ApiEvent;
+      // Drop malformed/version-skewed payloads: they would crash downstream
+      // consumers (e.g. watchlist matching on a missing indicator).
+      if (typeof parsed?.event_id !== 'string' || typeof parsed?.indicator !== 'string') {
+        return;
+      }
+      onEvent(toThreatEvent(parsed));
+    } catch {
+      // Ignore malformed payloads instead of breaking the stream.
+    }
+  });
+  return () => source.close();
+}
+
 export interface FetchAllEventsOptions extends RequestOptions {
   query?: Omit<EventQuery, 'page' | 'pageSize'>;
   pageSize?: number;
