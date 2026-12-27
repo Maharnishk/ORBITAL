@@ -3,8 +3,41 @@
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
+from app.core.config import get_settings
 from app.db.session import get_db
-from app.main import app
+from app.main import app, create_app
+
+
+def test_rate_limit_ignores_spoofed_xff_when_proxy_not_trusted(
+    session, monkeypatch
+) -> None:
+    """With TRUST_PROXY_HEADERS off (default), rotating X-Forwarded-For must
+    not hand each request a fresh rate-limit bucket. (The uvicorn launch
+    flag --no-proxy-headers covers the same hole below the app layer.)"""
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "3")
+    get_settings.cache_clear()
+    try:
+        limited_app = create_app()
+    finally:
+        get_settings.cache_clear()
+
+    def override_get_db():
+        yield session
+
+    limited_app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(limited_app, raise_server_exceptions=False) as limited:
+            codes = [
+                limited.get(
+                    "/api/v1/events", headers={"X-Forwarded-For": f"203.0.113.{i}"}
+                ).status_code
+                for i in range(5)
+            ]
+    finally:
+        limited_app.dependency_overrides.clear()
+    assert codes[:3] == [200, 200, 200]
+    assert 429 in codes
 
 
 def test_sources_endpoint_returns_lifetime_counts(client, seeded_data) -> None:
