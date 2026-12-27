@@ -1,15 +1,41 @@
 'use client';
+import type { ApiStats } from '@/lib/api';
 import type { ThreatEvent } from '@/lib/types';
-import { computeMetrics, timeAgo } from '@/lib/utils';
+import { computeMetrics, timeAgo, type DashboardMetrics } from '@/lib/utils';
 import { useMemo } from 'react';
 
 interface Props {
   events: ThreatEvent[];
   timeLabel: string;
+  /** Server aggregates for the active filter; preferred over counting loaded events. */
+  stats?: ApiStats | null;
 }
 
-export default function MetricsStrip({ events, timeLabel }: Props) {
-  const m = useMemo(() => computeMetrics(events), [events]);
+function metricsFromStats(stats: ApiStats): DashboardMetrics {
+  return {
+    totalRecords: stats.total_events,
+    uniqueIndicators: stats.unique_indicators,
+    bySeverity: {
+      info: stats.by_severity.info ?? 0,
+      low: stats.by_severity.low ?? 0,
+      medium: stats.by_severity.medium ?? 0,
+      high: stats.by_severity.high ?? 0,
+      critical: stats.by_severity.critical ?? 0,
+    },
+    bySource: Object.fromEntries(stats.by_source.map((s) => [s.source_name, s.count])),
+    highCritical: stats.high_critical,
+    pairedLocations: stats.paired_locations,
+    singlePoint: stats.single_point_locations,
+    noGeo: stats.no_location,
+    latestAt: stats.latest_event_at,
+  };
+}
+
+export default function MetricsStrip({ events, timeLabel, stats }: Props) {
+  const m = useMemo(
+    () => (stats ? metricsFromStats(stats) : computeMetrics(events)),
+    [events, stats]
+  );
   const latest = m.latestAt ? timeAgo(m.latestAt) : '—';
   const sourcesInView = Object.keys(m.bySource).length;
 

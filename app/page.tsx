@@ -11,11 +11,11 @@ import Timeline from '@/components/Timeline';
 import TrendsPanel from '@/components/TrendsPanel';
 import WatchlistBar from '@/components/WatchlistBar';
 import TopNav, { type ConnectionStatus } from '@/components/TopNav';
-import { ORBITAL_API_BASE_URL } from '@/lib/api';
+import { ORBITAL_API_BASE_URL, type ApiStats } from '@/lib/api';
 import type { EventSort, FilterState, ThreatEvent, ThreatSource } from '@/lib/types';
 import { useOrbitalData } from '@/lib/useOrbitalData';
 import { loadWatchlist, matchesWatchlist, saveWatchlist } from '@/lib/watchlist';
-import { applyFilters, sortEvents, timeWindowLabel } from '@/lib/utils';
+import { applyFilters, filterStateToEventQuery, sortEvents, timeWindowLabel } from '@/lib/utils';
 
 const GlobePanel = dynamic(() => import('@/components/Globe'), {
   ssr: false,
@@ -138,14 +138,19 @@ function Dashboard({
   total,
   truncated,
   loadedAt,
+  filters,
+  onFiltersChange,
+  stats,
 }: {
   events: ThreatEvent[];
   sources: ThreatSource[];
   total: number;
   truncated: boolean;
   loadedAt: number;
+  filters: FilterState;
+  onFiltersChange: (next: FilterState | ((prev: FilterState) => FilterState)) => void;
+  stats: ApiStats | null;
 }) {
-  const [filters, setFilters] = useState<FilterState>(() => DEFAULT_FILTERS(sources));
   const [watched, setWatched] = useState<string[]>(() => loadWatchlist());
   const [selectedId, setSelectedId] = useState<string | null>(events[0]?.id ?? null);
 
@@ -265,19 +270,19 @@ function Dashboard({
         <div className="border-b border-amber/30 bg-amber/[0.06]">
           <p className="mx-auto max-w-[1440px] px-4 py-1.5 text-[11px] leading-relaxed text-amber/90">
             <span className="font-mono font-semibold tracking-[0.12em]">PARTIAL LOAD — </span>
-            showing the first {events.length} of {total} records from the API. Metrics, timeline, globe, and stream
-            describe this loaded subset only. Refine the query at the API level or raise the documented client cap.
+            showing the first {events.length} of {total} records matching the current filters. The metrics strip
+            counts the full matched set; timeline, globe, and stream describe this loaded subset.
           </p>
         </div>
       )}
-      <MetricsStrip events={filtered} timeLabel={timeLabel} />
+      <MetricsStrip events={filtered} timeLabel={timeLabel} stats={stats} />
       <FeedHealth />
 
       <main className="mx-auto max-w-[1440px] px-4 py-4 space-y-4">
         <h1 className="sr-only">ORBITAL threat-intelligence dashboard</h1>
         <FilterPanel
           filters={filters}
-          onChange={setFilters}
+          onChange={onFiltersChange}
           resultCount={filtered.length}
           anchor={loadedAt}
           sources={sources}
@@ -307,7 +312,7 @@ function Dashboard({
               {events.length === 1 ? 'record is' : 'records are'} loaded from the API.
             </p>
             <button
-              onClick={() => setFilters((prev) => ({ ...prev, timeRange: 'all' }))}
+              onClick={() => onFiltersChange((prev) => ({ ...prev, timeRange: 'all' }))}
               className="focus-ring whitespace-nowrap rounded border border-phosphor/50 bg-phosphor/10 px-3 py-1 text-[11px] font-mono text-phosphor hover:bg-phosphor/20"
             >
               Show all loaded ({events.length})
@@ -363,8 +368,8 @@ function Dashboard({
             {events.length} loaded / {total} total · anchored {new Date(loadedAt).toISOString()}
           </span>
           <span>
-            Origins in view: {origins.length ? origins.join(', ') : 'none'} · live feeds: CINSScore · Tor · Feodo
-            (see feed health above) · simulation records are never verified.
+            Origins in view: {origins.length ? origins.join(', ') : 'none'} · live feeds are public
+            intel (see feed health above) · simulation records are never verified.
           </span>
         </footer>
       </main>
@@ -373,9 +378,31 @@ function Dashboard({
 }
 
 export default function Home() {
-  const { status, events, sources, error, total, truncated, loadedAt, retry } = useOrbitalData();
+  // Filter state lives here so the data hook can query the API with it —
+  // the server, not the loaded subset, decides what matches a filter.
+  const [filters, setFilters] = useState<FilterState | null>(null);
+  const query = useMemo(
+    () => (filters ? filterStateToEventQuery(filters) : {}),
+    [filters]
+  );
+  const { status, events, sources, stats, error, total, truncated, loadedAt, retry } =
+    useOrbitalData(query);
 
-  if (status === 'loading') return <LoadingState />;
+  // Defaults depend on the loaded source list; initialize once it arrives.
+  useEffect(() => {
+    if (!filters && status === 'ready') setFilters(DEFAULT_FILTERS(sources));
+  }, [filters, status, sources]);
+
+  const handleFiltersChange = (
+    next: FilterState | ((prev: FilterState) => FilterState)
+  ) => {
+    setFilters((prev) => {
+      const base = prev ?? DEFAULT_FILTERS(sources);
+      return typeof next === 'function' ? next(base) : next;
+    });
+  };
+
+  if (status === 'loading' || !filters) return <LoadingState />;
   if (status === 'error') {
     return (
       <ErrorState
@@ -399,6 +426,9 @@ export default function Home() {
       total={total}
       truncated={truncated}
       loadedAt={loadedAt}
+      filters={filters}
+      onFiltersChange={handleFiltersChange}
+      stats={stats}
     />
   );
 }

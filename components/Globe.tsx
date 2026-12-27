@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Severity, ThreatEvent, ThreatSource } from '@/lib/types';
 import { SEVERITIES, SEVERITY_COLORS } from '@/lib/types';
-import { hasValidEndpoints, latLonToVec3, plottableGeo } from '@/lib/utils';
+import { arcEndpoints, hasValidEndpoints, latLonToVec3, plottableGeo } from '@/lib/utils';
 import { buildVectorBorders, createEarthTextures } from '@/lib/worldMap';
 
 const R = 1;
@@ -239,17 +239,7 @@ function Starfield({ count = 420 }: { count?: number }) {
 }
 
 /** Both reported endpoints must be valid and distinct enough to draw a curve. */
-function arcEndpoints(e: ThreatEvent): {
-  from: [number, number, number];
-  to: [number, number, number];
-} | null {
-  if (!hasValidEndpoints(e)) return null;
-  const from = latLonToVec3(e.srcGeo!.lat, e.srcGeo!.lon, R * 1.006);
-  const to = latLonToVec3(e.dstGeo!.lat, e.dstGeo!.lon, R * 1.006);
-  const dist = Math.hypot(from[0] - to[0], from[1] - to[1], from[2] - to[2]);
-  if (dist < 0.02) return null;
-  return { from, to };
-}
+
 
 const ARC_SEGMENTS = 56;
 const TRAIL_POINTS = 10;
@@ -731,7 +721,7 @@ function Scene({
   const arcs = useMemo(() => {
     if (!showArcs) return [];
     const mapped = events.flatMap((e) => {
-      const g = arcEndpoints(e);
+      const g = arcEndpoints(e, R * 1.006);
       return g ? [{ e, ...g }] : [];
     });
     // Ensure the active event's arc is always included even past the 36-arc cap.
@@ -904,7 +894,7 @@ export default function GlobePanel({
     }
     return keys.size;
   }, [events]);
-  const arcCount = useMemo(() => events.filter((e) => arcEndpoints(e)).length, [events]);
+  const arcCount = useMemo(() => events.filter((e) => arcEndpoints(e, R * 1.006)).length, [events]);
 
   const originLabel = useMemo(() => {
     const origins = new Set(events.map((e) => e.dataOrigin));

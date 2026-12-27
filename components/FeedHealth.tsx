@@ -1,18 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ORBITAL_API_BASE_URL } from '@/lib/api';
+import { fetchFeedHealth, type ApiFeedStatus } from '@/lib/api';
 import { timeAgo } from '@/lib/utils';
 
-interface FeedStatus {
-  source_id: string;
-  name: string;
-  status: string;
-  last_poll_at: string | null;
-  last_fetched: number;
-  last_created: number;
-  total_created: number;
-}
+type FeedStatus = ApiFeedStatus;
 
 const DOT: Record<string, string> = {
   ok: 'bg-phosphor',
@@ -32,13 +24,8 @@ export default function FeedHealth() {
       controller = new AbortController();
       const signal = controller.signal;
       try {
-        const response = await fetch(`${ORBITAL_API_BASE_URL}/api/v1/feeds/health`, {
-          signal,
-          cache: 'no-store',
-        });
-        if (!response.ok) throw new Error('unavailable');
-        const body = (await response.json()) as { feeds?: unknown };
-        if (active) setFeeds(Array.isArray(body?.feeds) ? (body.feeds as FeedStatus[]) : []);
+        const feeds = await fetchFeedHealth({ signal });
+        if (active) setFeeds(feeds);
       } catch {
         // Keep last-good data on a transient blip; only show "unavailable"
         // when we have never successfully loaded.

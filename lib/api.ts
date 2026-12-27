@@ -117,6 +117,24 @@ export interface RequestOptions {
   timeoutMs?: number;
 }
 
+/** Mirrors backend `StatsOut` (backend/app/schemas/stats.py). */
+export interface ApiStats {
+  scope: 'all_events' | 'filtered';
+  filters: Record<string, unknown>;
+  total_events: number;
+  unique_indicators: number;
+  by_severity: Partial<Record<Severity, number>>;
+  by_category: Partial<Record<EventType, number>>;
+  by_source: Array<{ source_id: string; source_name: string; count: number }>;
+  high_critical: number;
+  paired_locations: number;
+  single_point_locations: number;
+  no_location: number;
+  earliest_event_at: string | null;
+  latest_event_at: string | null;
+  generated_at: string;
+}
+
 export interface FetchAllEventsResult {
   items: ApiEvent[];
   total: number;
@@ -282,6 +300,30 @@ export async function fetchSources(options: RequestOptions = {}): Promise<ApiSou
   return request<ApiSourceList>('/api/v1/sources', {}, options);
 }
 
+export interface ApiFeedStatus {
+  source_id: string;
+  name: string;
+  status: string;
+  last_poll_at: string | null;
+  last_fetched: number;
+  last_created: number;
+  total_created: number;
+}
+
+/** Live-feed poll status; goes through request() so it gets the shared timeout. */
+export async function fetchFeedHealth(options: RequestOptions = {}): Promise<ApiFeedStatus[]> {
+  const body = await request<{ feeds?: unknown }>('/api/v1/feeds/health', {}, options);
+  return Array.isArray(body?.feeds) ? (body.feeds as ApiFeedStatus[]) : [];
+}
+
+/** Aggregates for exactly the supplied filters (same params as fetchEvents, no pagination). */
+export async function fetchStats(
+  query: EventQuery = {},
+  options: RequestOptions = {}
+): Promise<ApiStats> {
+  return request<ApiStats>('/api/v1/stats', eventQueryParams(query), options);
+}
+
 /**
  * Subscribe to live-ingested events over SSE. EventSource reconnects on its
  * own; on reconnect (but not first connect) `onReconnect` fires so the caller
@@ -336,6 +378,9 @@ export async function fetchAllEvents(
   const maxRecords = Math.max(pageSize, options.maxRecords ?? DEFAULT_MAX_RECORDS);
 
   const items: ApiEvent[] = [];
+  // Inserts landing mid-paging shift offsets and repeat a row on the next
+  // page; keep first occurrence only.
+  const seenIds = new Set<string>();
   let total = 0;
   let page = 1;
 
@@ -355,7 +400,12 @@ export async function fetchAllEvents(
       });
     }
     total = result.total;
-    items.push(...result.items);
+    for (const item of result.items) {
+      if (!seenIds.has(item.event_id)) {
+        seenIds.add(item.event_id);
+        items.push(item);
+      }
+    }
     if (!result.has_next) {
       return { items, total, truncated: false };
     }

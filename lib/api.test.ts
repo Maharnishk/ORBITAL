@@ -3,7 +3,9 @@ import {
   ApiError,
   fetchAllEvents,
   fetchEvents,
+  fetchFeedHealth,
   fetchSources,
+  fetchStats,
   ORBITAL_API_BASE_URL,
   toThreatEvent,
   toThreatSource,
@@ -120,6 +122,44 @@ describe('toThreatSource', () => {
     expect(source.trustScore).toBeNull();
     expect(source.reliability).toBeNull();
     expect(source.eventCount).toBe(4);
+  });
+});
+
+describe('fetchStats', () => {
+  it('requests /stats with the same filter parameters and returns the payload', async () => {
+    let requestedUrl = '';
+    const payload = {
+      scope: 'filtered',
+      filters: {},
+      total_events: 42,
+      unique_indicators: 40,
+      by_severity: { info: 0, low: 0, medium: 0, high: 42, critical: 0 },
+      by_category: {},
+      by_source: [{ source_id: 'meridian-honeynet', source_name: 'Meridian', count: 42 }],
+      high_critical: 42,
+      paired_locations: 1,
+      single_point_locations: 2,
+      no_location: 39,
+      earliest_event_at: null,
+      latest_event_at: '2026-10-19T12:00:00Z',
+      generated_at: '2026-10-19T12:05:00Z',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        requestedUrl = String(input);
+        return jsonResponse(payload);
+      })
+    );
+
+    const stats = await fetchStats({ severity: ['high'], q: 'beacon' });
+
+    const url = new URL(requestedUrl);
+    expect(url.origin + url.pathname).toBe(`${ORBITAL_API_BASE_URL}/api/v1/stats`);
+    expect(url.searchParams.getAll('severity')).toEqual(['high']);
+    expect(url.searchParams.get('q')).toBe('beacon');
+    expect(stats.total_events).toBe(42);
+    expect(stats.by_source[0].count).toBe(42);
   });
 });
 
@@ -269,6 +309,40 @@ describe('fetchAllEvents', () => {
     expect(mock).toHaveBeenCalledTimes(2);
   });
 
+  it('deduplicates ids when inserts shift pages mid-fetch', async () => {
+    const pages: Record<string, unknown> = {
+      '1': {
+        items: [{ ...apiEvent, event_id: 'EVT-1' }, { ...apiEvent, event_id: 'EVT-2' }],
+        page: 1,
+        page_size: 2,
+        total: 3,
+        pages: 2,
+        has_next: true,
+        sort: 'newest',
+      },
+      // A live insert landed between pages: EVT-2 repeats, pushing EVT-3 over.
+      '2': {
+        items: [{ ...apiEvent, event_id: 'EVT-2' }, { ...apiEvent, event_id: 'EVT-3' }],
+        page: 2,
+        page_size: 2,
+        total: 3,
+        pages: 2,
+        has_next: false,
+        sort: 'newest',
+      },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        return jsonResponse(pages[url.searchParams.get('page') ?? '1']);
+      })
+    );
+
+    const result = await fetchAllEvents({ pageSize: 2 });
+    expect(result.items.map((item) => item.event_id)).toEqual(['EVT-1', 'EVT-2', 'EVT-3']);
+  });
+
   it('stops at the safety cap and marks the result truncated', async () => {
     const mock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
@@ -315,6 +389,38 @@ describe('fetchAllEvents', () => {
     const error = await fetchAllEvents().catch((e) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect(error.code).toBe('invalid_response');
+  });
+});
+
+describe('fetchFeedHealth', () => {
+  it('requests the feeds health endpoint through the timed client', async () => {
+    let requestedUrl = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        requestedUrl = String(input);
+        return jsonResponse({
+          feeds: [
+            {
+              source_id: 'cins-score',
+              name: 'CINSScore Blocklist',
+              status: 'ok',
+              last_poll_at: '2026-10-19T12:00:00Z',
+              last_fetched: 10,
+              last_created: 2,
+              total_created: 7,
+            },
+          ],
+        });
+      })
+    );
+
+    const feeds = await fetchFeedHealth();
+    const url = new URL(requestedUrl);
+    expect(url.origin + url.pathname).toBe(`${ORBITAL_API_BASE_URL}/api/v1/feeds/health`);
+    expect(feeds).toHaveLength(1);
+    expect(feeds[0].source_id).toBe('cins-score');
+    expect(feeds[0].total_created).toBe(7);
   });
 });
 

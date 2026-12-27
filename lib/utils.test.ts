@@ -3,8 +3,10 @@ import type { FilterState, ThreatEvent, ThreatSource } from './types';
 import { EVENT_TYPES, SEVERITIES } from './types';
 import {
   applyFilters,
+  arcEndpoints,
   bucketTimeline,
   computeMetrics,
+  filterStateToEventQuery,
   hasValidEndpoints,
   isValidGeo,
   plottableGeo,
@@ -94,6 +96,76 @@ function baseFilters(): FilterState {
     query: '',
   };
 }
+
+describe('arcEndpoints', () => {
+  const geo = (lat: number, lon: number) => ({
+    lat,
+    lon,
+    label: '',
+    countryCode: '',
+    locationSource: 'reported' as const,
+  });
+
+  it('returns both endpoints on the sphere for a valid paired event', () => {
+    const event = evt({
+      id: 'ARC-1',
+      timestamp: '2026-10-14T10:00:00Z',
+      srcGeo: geo(40.7, -74),
+      dstGeo: geo(51.5, 0.1),
+    });
+    const arc = arcEndpoints(event, 1.006);
+    expect(arc).not.toBeNull();
+    const len = (v: [number, number, number]) => Math.hypot(...v);
+    expect(len(arc!.from)).toBeCloseTo(1.006, 6);
+    expect(len(arc!.to)).toBeCloseTo(1.006, 6);
+    expect(arc!.from).not.toEqual(arc!.to);
+  });
+
+  it('returns null without both endpoints or when they coincide', () => {
+    const noDst = evt({
+      id: 'ARC-2',
+      timestamp: '2026-10-14T10:00:00Z',
+      srcGeo: geo(40.7, -74),
+      dstGeo: null,
+    });
+    expect(arcEndpoints(noDst, 1.006)).toBeNull();
+
+    const same = evt({
+      id: 'ARC-3',
+      timestamp: '2026-10-14T10:00:00Z',
+      srcGeo: geo(40.7, -74),
+      dstGeo: geo(40.7, -74),
+    });
+    expect(arcEndpoints(same, 1.006)).toBeNull();
+  });
+});
+
+describe('filterStateToEventQuery', () => {
+  it('maps filters to the API query shape with a window anchored at now', () => {
+    const filters = baseFilters();
+    filters.severities = new Set(['high']);
+    filters.types = new Set(['scanning']);
+    filters.sources = new Set(['meridian-honeynet']);
+    filters.timeRange = '24h';
+    filters.query = '  beacon ';
+
+    expect(filterStateToEventQuery(filters, NOW)).toEqual({
+      severity: ['high'],
+      eventType: ['scanning'],
+      source: ['meridian-honeynet'],
+      q: 'beacon',
+      startTime: new Date(NOW - 24 * 3600_000).toISOString(),
+      endTime: undefined,
+    });
+  });
+
+  it('omits the time window for "all"', () => {
+    const query = filterStateToEventQuery(baseFilters(), NOW);
+    expect(query.startTime).toBeUndefined();
+    expect(query.endTime).toBeUndefined();
+    expect(query.q).toBeUndefined();
+  });
+});
 
 const FIXTURES: ThreatEvent[] = [
   evt({

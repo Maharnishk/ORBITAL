@@ -1,5 +1,6 @@
 import type { EventSort, FilterState, GeoPoint, Severity, ThreatEvent, ThreatSource } from './types';
 import { EVENT_TYPES, SEVERITIES, TIME_RANGES } from './types';
+import type { EventQuery } from './api';
 
 /** Resolve event timestamp cutoff (ms) for the active time filter. Null = unbounded. */
 export function filterCutoff(f: FilterState, now = Date.now()): { start: number | null; end: number | null } {
@@ -14,6 +15,23 @@ export function filterCutoff(f: FilterState, now = Date.now()): { start: number 
   const range = TIME_RANGES.find((r) => r.key === f.timeRange);
   if (range?.hours != null) return { start: now - range.hours * 3600_000, end: null };
   return { start: null, end: null };
+}
+
+/**
+ * The same filters as an API query, so the server — not the loaded subset —
+ * decides what matches. `now` anchors relative windows at fetch time.
+ */
+export function filterStateToEventQuery(f: FilterState, now = Date.now()): EventQuery {
+  const { start, end } = filterCutoff(f, now);
+  const q = f.query.trim();
+  return {
+    severity: [...f.severities],
+    eventType: [...f.types],
+    source: [...f.sources],
+    q: q || undefined,
+    startTime: start != null ? new Date(start).toISOString() : undefined,
+    endTime: end != null ? new Date(end).toISOString() : undefined,
+  };
 }
 
 export function applyFilters(
@@ -267,6 +285,22 @@ export function latLonToVec3(lat: number, lon: number, radius: number): [number,
   const z = radius * Math.sin(phi) * Math.sin(theta);
   const y = radius * Math.cos(phi);
   return [x, y, z];
+}
+
+/**
+ * Globe arc endpoints for a paired event, or null when either end is missing
+ * or the two ends coincide (no drawable arc). Pure; unit-tested.
+ */
+export function arcEndpoints(
+  e: ThreatEvent,
+  radius: number
+): { from: [number, number, number]; to: [number, number, number] } | null {
+  if (!hasValidEndpoints(e)) return null;
+  const from = latLonToVec3(e.srcGeo!.lat, e.srcGeo!.lon, radius);
+  const to = latLonToVec3(e.dstGeo!.lat, e.dstGeo!.lon, radius);
+  const dist = Math.hypot(from[0] - to[0], from[1] - to[1], from[2] - to[2]);
+  if (dist < 0.02) return null;
+  return { from, to };
 }
 
 export function formatUtc(iso: string): string {
