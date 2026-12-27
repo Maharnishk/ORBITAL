@@ -17,7 +17,8 @@ verifying the loading, empty, error, reduced-motion, mobile, and no-WebGL states
 
 > **What this is not:** ORBITAL does not claim that a feed entry proves an
 > attack. It has optional live public-feed adapters (CINSScore, Tor exit list,
-> Feodo Tracker; disabled by default via `LIVE_FEED_ENABLED`), no HTTP ingest
+> Emerging Threats compromised IPs, Firehol CI Army, Blocklist.de, Feodo
+> Tracker; disabled by default via `LIVE_FEED_ENABLED`), no HTTP ingest
 > endpoint, no authentication, and no automatic IP geolocation for simulated
 > records (live-feed IPs are enriched via ip-api when available). The only bundled data is an
 > explicit deterministic **simulation** seed. Public-intel and observed records
@@ -30,7 +31,7 @@ verifying the loading, empty, error, reduced-motion, mobile, and no-WebGL states
 [Quick start](#quick-start--docker-compose) · [Host setup](#quick-start--host-processes) ·
 [API](#api) · [Seed](#simulation-seed) · [Migrations](#migrations) ·
 [Configuration](#configuration) · [Security](#security-controls) · [Tests](#tests-and-checks) ·
-[Verification](#verification-status-2026-12-22) · [Limitations](#limitations-and-not-in-scope) ·
+[Verification](#verification-status-2026-12-27) · [Limitations](#limitations-and-not-in-scope) ·
 [Troubleshooting](#troubleshooting) · [Manual checklist](#manual-verification-checklist)
 
 ## Architecture and data flow
@@ -53,25 +54,30 @@ Browser
       └── python -m app.seed    explicit, deterministic simulation data
       ▲
       └── live-feed poller      optional (LIVE_FEED_ENABLED): CINSScore, Tor,
-                                Feodo -> same ingestion path -> SSE fan-out
+                                Emerging Threats, Firehol, Blocklist.de, Feodo
+                                -> same ingestion path -> SSE fan-out
 ```
 
 * The browser fetches pages of events and the source registry after mount.
   It never receives database credentials; only `NEXT_PUBLIC_API_BASE_URL` is
   public.
 * When `LIVE_FEED_ENABLED` is set, the API process polls CINSScore, the Tor
-  bulk exit list, and Feodo Tracker, ingests new IPs through the normal
+  bulk exit list, Emerging Threats compromised IPs, the Firehol CI Army ipset,
+  Blocklist.de's all-drone list, and Feodo Tracker, ingesting new IPs through the normal
   validated ingestion path (best-effort ip-api geo/ASN enrichment, optional
   AbuseIPDB severity scores), and pushes created events to every dashboard
   over SSE (`GET /api/v1/events/stream`). The browser buffers live events
   that arrive during the initial load and refetches/merges after an SSE
   reconnect, so a disconnect does not silently drop events. Per-feed poll
   status is at `GET /api/v1/feeds/health` and shown in the dashboard.
-* Filters, sorting, search, pagination, metrics, timeline buckets, and globe
-  plotting are applied to the fetched result set in the browser. The client
-  fetches at most **1,000 records** (100 per request). If the API holds more, a
-  `PARTIAL LOAD` banner states exactly what is shown; no sample or synthetic
-  replacement is displayed.
+* Filters and search are sent to the API: changing them refetches the matching
+  events (debounced) plus `/api/v1/stats`, whose aggregates drive the metrics
+  tiles for the full matched set. The same filters are applied again in the
+  browser over the loaded set — that second pass is what keeps live SSE
+  arrivals correctly filtered. Sorting, timeline buckets, and globe plotting
+  work on the loaded set. The client loads at most **1,000 matching records**
+  (100 per request); if more match, a `PARTIAL LOAD` banner states exactly what
+  is shown. No sample or synthetic replacement is displayed.
 * No generated trend, inferred route, confidence value, or coordinate is added
   when the source did not provide one. Arcs require valid explicit source and
   destination coordinates; a primary `location` alone is shown as a single
@@ -147,9 +153,10 @@ Browser
 | React / React DOM | `19.3.1` |
 | React Three Fiber / drei / three | `9.8.2` / `10.7.9` / `0.169.0` |
 | TypeScript / Tailwind CSS / Vitest | `5.6.3` / `3.4.14` / `5.0.5` |
+| ESLint | `9.x` (flat config, `eslint.config.mjs`) |
 | Python (API image) | `3.12-slim` |
-| FastAPI / SQLAlchemy / Alembic | `0.115.6` / `2.0.36` / `1.14.0` |
-| Pydantic / psycopg | `2.10.3` / `3.2.3` |
+| FastAPI / SQLAlchemy / Alembic | `0.168.3` / `2.1.10` / `1.20.1` |
+| Pydantic / psycopg | `2.14.4` / `3.3.10` |
 | PostgreSQL | `16-alpine` |
 
 ## Repository layout
@@ -158,9 +165,10 @@ Browser
 app/ components/ lib/             Next.js dashboard and shared client logic
 lib/api.ts                        typed API client + snake_case → camelCase mapping
 lib/api.test.ts                   client mapping, pagination, errors, timeout tests
-lib/useOrbitalData.ts             page data hook (loading/ready/error, SSE buffer + reconnect refetch)
+lib/useOrbitalData.ts             page data hook (server-filtered fetch + stats, SSE buffer + reconnect refetch)
 lib/trends.ts / watchlist.ts       trends aggregation; watchlist storage + matching
-lib/utils.ts / utils.test.ts      filters, metrics, timeline, geo, URL safety
+lib/worldMap.ts / worldMap.test.ts earth textures + vector borders; lat/lon placement tests
+lib/utils.ts / utils.test.ts      filters (+ API query mapping), metrics, timeline, geo, arcEndpoints, URL safety
 backend/app/main.py               FastAPI app factory, request IDs, security headers
 backend/app/api/                  health, events (+SSE stream), stats, sources, feeds/health routes
 backend/app/core/                 config, errors, logging, normalization
@@ -169,7 +177,7 @@ backend/app/models/               Source, ThreatEvent, enums, constraints, index
 backend/app/schemas/              Pydantic v2 public and ingestion schemas
 backend/app/services/             query/filter/stats/source/ingestion logic; live_feed poller + SSE hub
 backend/app/seed.py               deterministic simulation seed CLI
-backend/app/tests/                87 backend tests
+backend/app/tests/                93 backend tests
 backend/alembic/versions/         20261019_0001 initial, 20261027_0002 unique reference
 docker-compose.yml                PostgreSQL + API (+ optional frontend profile)
 .env.example                      documented environment template
@@ -210,9 +218,11 @@ Expected health body:
 {"status":"ok","service":"ORBITAL API","version":"0.1.0","database":"ok"}
 ```
 
-The Compose `api` service waits for a healthy PostgreSQL, runs
+The copied template uses local-development defaults (`ENVIRONMENT=development`,
+demo seed on). The Compose `api` service waits for a healthy PostgreSQL, runs
 `alembic upgrade head`, loads 72 deterministic simulation events (development
-only), then starts uvicorn. Set `SEED_SIMULATION=0` in `.env` to start empty.
+only), then starts uvicorn. Set `SEED_SIMULATION=0` in `.env` to start empty;
+see [Configuration](#configuration) for the production values.
 The API image itself never migrates or seeds.
 
 Start the dashboard on the host:
@@ -330,7 +340,7 @@ Base URL: `http://localhost:8000`. Interactive docs: `/docs`; OpenAPI:
 | `q` | none | Case-insensitive search over indicator, event ID, title, description, category, source name/id, and source reference (1–200 chars). `%` and `_` are escaped. |
 | `start_time` | none | Inclusive lower bound on `event_timestamp`; must include a UTC offset (`Z` accepted). |
 | `end_time` | none | Inclusive upper bound; must include a UTC offset. |
-| `page` | `1` | 1-based; capped at `100000`. |
+| `page` | `1` | 1-based; capped at `1000`. |
 | `page_size` | `50` | `1`–`100`. |
 | `sort` | `newest` | `newest`, `oldest`, or `severity` (critical first, then newest, then event ID for stable ordering). |
 
@@ -431,12 +441,13 @@ it through pydantic-settings.
 | `DATABASE_URL` | dev PostgreSQL URL | SQLAlchemy URL for API, Alembic, and seed. Compose overrides the host with `db`. |
 | `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Exact browser origins. Wildcards are rejected. |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `orbital` / dev-only | Compose database credentials. |
-| `SEED_SIMULATION` | `0` (Compose only) | Compose startup toggle for the seed (`1` = migrate + seed on container start, local demo only). |
+| `SEED_SIMULATION` | `1` in the template (Compose only) | Compose startup toggle for the seed (`1` = migrate + seed on container start, local demo only; `0` = empty database, required for production). |
 | `SEED_COUNT` | `72` (Compose only) | Compose seed size (1–500). |
 | `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | Browser-visible API URL. Never put secrets in `NEXT_PUBLIC_*`. |
-| `LIVE_FEED_ENABLED` | `false` | Enable the CINSScore/Tor/Feodo poller + SSE stream. Single-instance only. |
+| `LIVE_FEED_ENABLED` | `false` | Enable the public-feed poller (CINSScore, Tor, Emerging Threats, Firehol, Blocklist.de, Feodo) + SSE stream. Single-instance only. |
 | `LIVE_FEED_POLL_SECONDS` | `300` | Feed poll interval; minimum 30. |
 | `ABUSEIPDB_API_KEY` | _(unset)_ | Optional AbuseIPDB key: confidence scores drive live-event severity. |
+| `IP_API_PRO_KEY` | _(unset)_ | Optional ip-api pro key: switches geo lookups from the HTTP-only free endpoint to HTTPS. Geo data is display-only either way. |
 | `RATE_LIMIT_PER_MINUTE` | `300` | Per-client-IP fixed-window limit for `/api/` (skipped in tests). |
 | `TRUST_PROXY_HEADERS` | `false` | Trust the last `X-Forwarded-For` hop. Enable only behind a proxy that appends it. |
 
@@ -452,7 +463,7 @@ developer workstation.
   timestamps, bounded strings, coordinates, confidence, and port ranges;
   database check constraints mirror the important rules.
 * Filter cardinality caps (50 values per facet), query length cap (200), page
-  size cap (100), and page-number cap (100,000) to limit resource use.
+  size cap (100), and page-number cap (1,000) to limit resource use.
 * Sanitized request IDs, path-only structured logs (query strings and search
   terms are not logged; uvicorn access logs are disabled), no response stack
   traces, and class-only database error logs. Unhandled exceptions return a
@@ -471,17 +482,19 @@ developer workstation.
 * Live-feed fetches are size-capped (10 MB), follow redirects only to the
   same host over HTTPS, and per-record ingest failures are skipped and
   logged without aborting the batch; IPs are marked seen only after a
-  successful ingest of the attempted batch.
+  successful ingest of the attempted batch. IPs already stored are filtered
+  out before enrichment, batches commit once, and geo lookups are chunked to
+  ip-api's 100-IP batch limit (HTTPS with `IP_API_PRO_KEY`; see Limitations).
 * API container runs as an unprivileged UID and does not migrate/seed itself.
 
 ## Tests and checks
 
 ```powershell
-# Backend (87 tests, SQLite in-memory)
+# Backend (93 tests, SQLite in-memory)
 cd backend
 .\.venv\Scripts\python.exe -m pytest
 
-# Frontend (48 tests: 14 API client + 27 utilities + 3 trends + 4 watchlist)
+# Frontend (59 tests: 17 API client + 31 utilities + 4 world map + 3 trends + 4 watchlist)
 npm test
 npm run typecheck
 npm run lint
@@ -496,18 +509,22 @@ sources, health, CORS, request-ID sanitization, security headers (including
 on 500 responses), database failure mapping, error envelopes, migration
 up/down including the partial unique index, and seed
 determinism/idempotence/production guard/non-simulation overwrite refusal,
-live-feed parsers, Feodo/IP ingest deduplication and per-record failure
-isolation, poll-loop seen/cap retry behavior, SSE hub cap, and the
+live-feed parsers (including ipset headers), Feodo/IP ingest deduplication and
+per-record failure isolation, poll-loop seen/cap retry behavior, pre-enrichment
+unseen-IP filtering, single-commit batch ingestion, geo batch chunking at
+ip-api's 100-IP limit and its HTTPS pro endpoint, SSE hub cap, and the
 feeds-health/stream endpoints.
 
 Frontend coverage includes snake_case → camelCase mapping (including primary
 location and invalid-coordinate rejection), query serialization, timeout/abort/
-network/HTTP error mapping, malformed pagination, the 1,000-record safety cap,
-truncation reporting, filter/search behavior, geo validity and primary-location
-fallback, paired/single-point/no-geo metrics, newest/oldest/severity sorting,
-timeline windows and buckets, relative time, external URL safety, trends
-aggregation (unknown-country exclusion, ASN normalization), and watchlist
-load normalization/matching.
+network/HTTP error mapping, malformed pagination, cross-page ID deduplication,
+the 1,000-record safety cap, truncation reporting, stats and feed-health
+client calls, filter/search behavior, filter-state → API query mapping, geo
+validity and primary-location fallback, arc endpoint geometry, world-map
+border/texture placement on the sphere, paired/single-point/no-geo metrics,
+newest/oldest/severity sorting, timeline windows and buckets, relative time,
+external URL safety, trends aggregation (unknown-country exclusion, ASN
+normalization), and watchlist load normalization/matching.
 
 ### CI workflow
 
@@ -525,14 +542,14 @@ CI uses SQLite for the backend suite; it does not exercise PostgreSQL,
 Docker Compose, or the live feeders (no network keys), so those remain
 manual/local checks below.
 
-## Verification status (2026-12-22)
+## Verification status (2026-12-27)
 
-Verified locally (automated checks re-run 2026-12-22; browser and interaction
-checks last run 2026-10-27):
+Verified locally (automated checks re-run 2026-12-27; layout/interaction checks
+at four widths last run 2026-10-27, globe rendering re-checked 2026-12-27):
 
-* Backend: **87 passed** against SQLite in-memory; Alembic upgrade/downgrade
+* Backend: **93 passed** against SQLite in-memory; Alembic upgrade/downgrade
   including `20261027_0002` verified against SQLite.
-* Frontend: **48 passed**, `npm run typecheck`, `npm run lint`, and
+* Frontend: **59 passed**, `npm run typecheck`, `npm run lint`, and
   `npm run build` all pass. `npm audit` (production and full) reports
   **0 vulnerabilities**.
 * Production build served with `next start` + uvicorn: desktop (1280px),
@@ -549,8 +566,14 @@ checks last run 2026-10-27):
 * Live-path smoke against uvicorn + `next start` (seeded SQLite): security
   headers on API responses, `/feeds/health` payload, SSE
   `GET /events/stream` connecting with `: connected`, and the dashboard page
-  serving 200 with a CSP header. The poller itself was not run against the
-  real feeds (disabled by default; no AbuseIPDB key on this machine).
+  serving 200 with a CSP header.
+* Live poller run against the real public feeds (2026-12-27, SQLite host
+  process, `LIVE_FEED_ENABLED=true`, 30s poll): all six feeds fetched and
+  ingested through the dedupe/batch-commit/geo pipeline with no
+  warning/error log lines (1,005 events created in the first capped cycle).
+* Globe in headless Chrome (CDP, software GL): one canvas mounted and
+  rendering, SIMULATION MODE banner present, zero console errors over a 15s
+  session. Pointer interaction was not exercised.
 
 **Not verified locally:**
 
@@ -566,23 +589,34 @@ checks last run 2026-10-27):
   are disposed explicitly in component cleanups, but this is not a substitute
   for profiling on target hardware.
 * Physical mobile/touch devices and real screen readers were not tested.
-* Browser layout and interaction checks were last run before the 2026-12-20 UI
-  fixes (timeline hit targets, primary-location inspector fallback, sort/step
-  order, globe fallback structure); re-run the manual checklist before release.
+* Full browser layout and interaction checks were last run before the
+  2026-12-20 UI fixes (timeline hit targets, primary-location inspector
+  fallback, sort/step order, globe fallback structure); only the globe
+  mount/no-console-error check has been re-run since (2026-12-27, headless
+  Chrome). Re-run the manual checklist before release.
 
 ## Limitations and not in scope
 
-* Live feeds (CINSScore, Tor, Feodo) poll in-process when `LIVE_FEED_ENABLED`
+* Live feeds (CINSScore, Tor, Emerging Threats, Firehol, Blocklist.de, Feodo)
+  poll in-process when `LIVE_FEED_ENABLED`
   is set: single-instance only (per-process seen-sets, in-memory feed health,
   and SSE fan-out), so multi-worker/multi-instance deployments need leader
   election and a shared pub/sub. There is no HTTP ingestion endpoint.
 * No authentication/authorization or multi-tenant access. (Per-IP rate
   limiting on `/api/` does exist; see Security controls.)
-* No automatic IP-to-geolocation or inferred routes. A missing coordinate stays
+* Simulated records are never geolocated automatically, and no routes are
+  inferred. Live-feed IPs do get ip-api geo/ASN enrichment, display-only (never
+  severity or confidence). With no `IP_API_PRO_KEY` set, that enrichment goes
+  over **plain HTTP** to the free ip-api endpoint, so those IPs leave this host
+  unencrypted. Free HTTPS is not available: without a key,
+  `https://ip-api.com/batch` returns 403 ("SSL unavailable for this endpoint",
+  verified 2026-12-27). Set a pro key for HTTPS. A missing coordinate stays
   missing; the UI says so.
-* Real-time push is SSE-only (single instance) and there is no server-side
-  pagination in the dashboard; the client fetches up to 1,000 records and
-  states when that is partial.
+* Real-time push is SSE-only (single instance). The dashboard queries with
+  server-side filters and loads up to 1,000 matching records, stating when
+  that is partial; metrics from `/api/v1/stats` still count the full matched
+  set. With six feeds polling, first-cycle geo volume can exceed ip-api's
+  free rate limits, so some live events may have no coordinates.
 * Feed health is reported from the in-memory poller state (`/feeds/health`)
   and resets on restart. Source-level trust and provenance are displayed as
   reported, not independently validated.
