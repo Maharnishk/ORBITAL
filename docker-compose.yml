@@ -65,7 +65,7 @@ services:
     command:
       - sh
       - -c
-      - 'alembic upgrade head && if [ "$${SEED_SIMULATION:-0}" = "1" ]; then python -m app.seed --count "$${SEED_COUNT:-72}"; fi && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log'
+      - 'alembic upgrade head && if [ "$${SEED_SIMULATION:-0}" = "1" ]; then python -m app.seed --count "$${SEED_COUNT:-72}"; fi && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log --no-proxy-headers'
     # Loopback only; the dashboard runs in the browser on the host.
     ports:
       - "127.0.0.1:8000:8000"

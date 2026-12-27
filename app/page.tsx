@@ -123,7 +123,7 @@ function ErrorState({ message, code, status, requestId, onRetry }: {
             <RefreshCw size={13} /> Retry connection
           </button>
           <p className="mt-4 text-[11.5px] text-secondary leading-relaxed">
-            Start the backend (for example <span className="font-mono">uvicorn app.main:app --port 8000 --no-access-log</span> from{' '}
+            Start the backend (for example <span className="font-mono">uvicorn app.main:app --port 8000 --no-access-log --no-proxy-headers</span> from{' '}
             <span className="font-mono">backend/</span>) and confirm <span className="font-mono">NEXT_PUBLIC_API_BASE_URL</span> plus CORS origins.
           </p>
         </section>

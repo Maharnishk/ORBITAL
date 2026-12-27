@@ -269,7 +269,7 @@ pip install -r requirements-dev.txt
 copy ..\.env.example ..\.env         # adjust DATABASE_URL if needed
 alembic upgrade head
 python -m app.seed
-uvicorn app.main:app --reload --port 8000 --no-access-log
+uvicorn app.main:app --reload --port 8000 --no-access-log --no-proxy-headers
 ```
 
 ### SQLite (local demo / verification only)
@@ -282,7 +282,7 @@ cd backend
 $env:DATABASE_URL = "sqlite+pysqlite:///./orbital_dev.db"
 alembic upgrade head
 python -m app.seed
-uvicorn app.main:app --port 8000 --no-access-log
+uvicorn app.main:app --port 8000 --no-access-log --no-proxy-headers
 ```
 
 From the repository root:
@@ -478,7 +478,11 @@ developer workstation.
   rate_limited`): expired windows are pruned (never a global reset), and with
   `TRUST_PROXY_HEADERS` the proxy-appended last hop is used, not the
   client-controlled first hop. In-process counter: move to a shared store
-  when running more than one API instance.
+  when running more than one API instance. All documented launch commands
+  pass `--no-proxy-headers` to uvicorn: uvicorn's own proxy handling is on
+  by default and would let a rotating spoofed `X-Forwarded-For` hand every
+  request a fresh rate-limit bucket, bypassing the app-level setting. Keep
+  it disabled and let `TRUST_PROXY_HEADERS` handle trusted proxies.
 * Live-feed fetches are size-capped (10 MB), follow redirects only to the
   same host over HTTPS, and per-record ingest failures are skipped and
   logged without aborting the batch; IPs are marked seen only after a
