@@ -45,11 +45,13 @@ class Settings(BaseSettings):
     # trusting it from direct clients would let callers spoof their bucket.
     trust_proxy_headers: bool = False
 
-    # Live public-feed ingestion (CINSScore + Tor exit list) -> SSE stream.
+    # Live public-feed ingestion (plain-IP lists + Feodo CSV) -> SSE stream.
     live_feed_enabled: bool = False
     live_feed_poll_seconds: int = 300
     # Optional: enables AbuseIPDB confidence scores (free key) for live IPs.
     abuseipdb_api_key: str | None = None
+    # Optional: ip-api pro key; enables the HTTPS geo endpoint (free is HTTP-only).
+    ip_api_pro_key: str | None = None
 
     @model_validator(mode="after")
     def _reject_dev_defaults_in_production(self) -> "Settings":

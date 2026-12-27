@@ -4,11 +4,27 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.event import ThreatEvent
-from app.services.live_feed import FEEDS, event_hub, ingest_ips, parse_ip_list
+from app.services.live_feed import (
+    FEEDS,
+    FEODO_FEED,
+    event_hub,
+    fetch_geo,
+    filter_unseen_feodo_records,
+    filter_unseen_ips,
+    ingest_feodo_records,
+    ingest_ips,
+    parse_ip_list,
+)
 
 
 def test_parse_ip_list_keeps_valid_unique_ipv4_only() -> None:
     text = "# comment\n203.0.113.1\nnot-an-ip\n203.0.113.1\n\n198.51.100.7 extra\n256.1.1.1\n"
+    assert parse_ip_list(text) == ["203.0.113.1", "198.51.100.7"]
+
+
+def test_parse_ip_list_handles_ipset_header_lines() -> None:
+    """Firehol ipset files carry '#' headers and '!' negations; both skip."""
+    text = "#\n# ciarmy\n#\n! 203.0.113.99\n203.0.113.1  # inline note\n198.51.100.7\n"
     assert parse_ip_list(text) == ["203.0.113.1", "198.51.100.7"]
 
 
@@ -167,13 +183,17 @@ def test_poll_loop_retries_ips_past_per_poll_cap(monkeypatch) -> None:
         return {}
 
     monkeypatch.setattr(live_feed, "_fetch", fake_fetch)
-    monkeypatch.setattr(live_feed, "fetch_geo", lambda _ips: {})
+    monkeypatch.setattr(live_feed, "fetch_geo", lambda _ips, _key=None: {})
     monkeypatch.setattr(live_feed, "_scores_for", fake_scores)
+    monkeypatch.setattr(live_feed, "_filter_with_session", lambda _feed, ips: ips)
+    monkeypatch.setattr(live_feed, "_filter_feodo_with_session", lambda records: records)
     monkeypatch.setattr(live_feed, "_ingest_with_session", fake_ingest)
     monkeypatch.setattr(live_feed, "_ingest_feodo_with_session", lambda *a: [])
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
 
-    settings = SimpleNamespace(abuseipdb_api_key=None, live_feed_poll_seconds=0)
+    settings = SimpleNamespace(
+        abuseipdb_api_key=None, ip_api_pro_key=None, live_feed_poll_seconds=0
+    )
     try:
         asyncio.run(live_feed.poll_live_feeds(settings))  # type: ignore[arg-type]
     except asyncio.CancelledError:
@@ -185,11 +205,180 @@ def test_poll_loop_retries_ips_past_per_poll_cap(monkeypatch) -> None:
     assert len(ingested) == 250
 
 
+def test_poll_loop_ingests_new_feeds_under_own_source_ids(monkeypatch) -> None:
+    """New FEEDS entries flow fetch->filter->ingest and appear in health."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.services import live_feed
+    from app.services.live_feed import feed_health_snapshot
+
+    by_url = {
+        "emergingthreats.net": "198.51.100.11\n198.51.100.12\n",
+        "firehol.org": "# ciarmy\n203.0.113.21\n",
+        "blocklist.de": "192.0.2.31\n",
+    }
+    captured: dict[str, list[str]] = {}
+
+    def fake_fetch(url: str) -> str:
+        for marker, body in by_url.items():
+            if marker in url:
+                return body
+        return ""
+
+    def fake_ingest(feed, batch, geo, overlap, scores):  # noqa: ANN001
+        captured[feed[0]] = list(batch)
+        return []
+
+    async def fake_sleep(_seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    async def fake_scores(_ips, _settings):  # noqa: ANN001
+        return {}
+
+    monkeypatch.setattr(live_feed, "_fetch", fake_fetch)
+    monkeypatch.setattr(live_feed, "fetch_geo", lambda _ips, _key=None: {})
+    monkeypatch.setattr(live_feed, "_scores_for", fake_scores)
+    monkeypatch.setattr(live_feed, "_filter_with_session", lambda _feed, ips: ips)
+    monkeypatch.setattr(live_feed, "_filter_feodo_with_session", lambda records: records)
+    monkeypatch.setattr(live_feed, "_ingest_with_session", fake_ingest)
+    monkeypatch.setattr(live_feed, "_ingest_feodo_with_session", lambda *a: [])
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    settings = SimpleNamespace(
+        abuseipdb_api_key=None, ip_api_pro_key=None, live_feed_poll_seconds=0
+    )
+    try:
+        asyncio.run(live_feed.poll_live_feeds(settings))  # type: ignore[arg-type]
+    except asyncio.CancelledError:
+        pass
+
+    assert captured["emerging-threats-compromised"] == ["198.51.100.11", "198.51.100.12"]
+    assert captured["firehol-ciarmy"] == ["203.0.113.21"]
+    assert captured["blocklist-de"] == ["192.0.2.31"]
+    health_ids = {row["source_id"] for row in feed_health_snapshot()}
+    assert {feed[0] for feed in FEEDS} | {FEODO_FEED[0]} <= health_ids
+
+
 def test_feeds_health_endpoint(client) -> None:
     response = client.get("/api/v1/feeds/health")
     assert response.status_code == 200
     ids = {feed["source_id"] for feed in response.json()["feeds"]}
-    assert {"cins-score", "tor-exit-nodes", "feodo-tracker"} <= ids
+    assert {
+        "cins-score",
+        "tor-exit-nodes",
+        "feodo-tracker",
+        "emerging-threats-compromised",
+        "firehol-ciarmy",
+        "blocklist-de",
+    } <= ids
+
+
+def test_fetch_geo_chunks_batches_at_ip_api_limit(monkeypatch) -> None:
+    """ip-api free batch accepts at most 100 IPs per request."""
+    import json as json_module
+    import urllib.request
+
+    bodies: list[list[str]] = []
+
+    class FakeResponse:
+        def __init__(self, ips: list[str]) -> None:
+            self._body = json_module.dumps(
+                [
+                    {"status": "success", "query": ip, "lat": 1.0, "lon": 2.0}
+                    for ip in ips
+                ]
+            ).encode()
+
+        def read(self, _cap: int = -1) -> bytes:
+            return self._body
+
+        def __enter__(self) -> "FakeResponse":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    def fake_urlopen(request, timeout: float = 0) -> FakeResponse:
+        ips = json_module.loads(request.data.decode())
+        bodies.append(ips)
+        return FakeResponse(ips)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    ips = [f"203.0.{i // 256}.{i % 256}" for i in range(150)]
+
+    geo = fetch_geo(ips)
+
+    assert len(bodies) == 2
+    assert all(len(batch) <= 100 for batch in bodies)
+    assert set(geo) == set(ips)
+
+
+def test_filter_unseen_excludes_ips_and_records_already_ingested(
+    session: Session,
+) -> None:
+    """Poll-time pre-filter: enrichment must not be paid for known records."""
+    assert len(ingest_ips(session, FEEDS[0], ["203.0.113.9"])) == 1
+    assert filter_unseen_ips(session, FEEDS[0], ["203.0.113.9", "203.0.113.10"]) == [
+        "203.0.113.10"
+    ]
+
+    from app.services.live_feed import parse_feodo_csv
+
+    records = parse_feodo_csv(
+        "dst_ip,dst_port,first_seen_utc,last_online,c2_status,malware\n"
+        "203.0.113.20,443,2026-01-01 00:00:00,2026-01-02,online,Emotet\n"
+        "203.0.113.21,443,2026-01-01 00:00:00,2026-01-02,online,Emotet\n"
+    )
+    assert len(ingest_feodo_records(session, records[:1])) == 1
+    assert [r["ip"] for r in filter_unseen_feodo_records(session, records)] == [
+        "203.0.113.21"
+    ]
+    assert FEODO_FEED[0] == "feodo-tracker"
+
+
+def test_ingest_batch_commits_once_and_survives_rollback(session: Session) -> None:
+    """commit=False batches flush per record but commit once at the end."""
+    from unittest.mock import patch
+
+    ingest_ips(session, FEEDS[0], ["203.0.113.9"])  # pre-create source
+    new_ips = ["203.0.113.10", "203.0.113.11", "203.0.113.12"]
+    with patch.object(session, "commit", wraps=session.commit) as spy:
+        created = ingest_ips(session, FEEDS[0], new_ips)
+    assert len(created) == 3
+    assert spy.call_count == 1
+    session.rollback()
+    assert session.scalar(select(func.count(ThreatEvent.event_id))) == 4
+
+
+def test_fetch_geo_uses_https_pro_endpoint_when_key_set(monkeypatch) -> None:
+    import urllib.request
+
+    urls: list[str] = []
+
+    class FakeResponse:
+        def read(self, _cap: int = -1) -> bytes:
+            return b'[{"status":"success","query":"203.0.113.1","lat":1.0,"lon":2.0}]'
+
+        def __enter__(self) -> "FakeResponse":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    def fake_urlopen(request, timeout: float = 0) -> FakeResponse:
+        urls.append(request.full_url)
+        return FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    fetch_geo(["203.0.113.1"], api_key="k-test")
+    assert urls[0].startswith("https://pro.ip-api.com/batch")
+    assert "key=k-test" in urls[0]
+
+    urls.clear()
+    fetch_geo(["203.0.113.1"])
+    assert urls[0].startswith("http://ip-api.com/batch")
 
 
 def test_stream_endpoint_connects(client) -> None:

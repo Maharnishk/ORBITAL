@@ -109,7 +109,11 @@ class IngestionService:
         self.db = db
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
-    def ingest(self, payload: EventIngest | Mapping[str, Any]) -> IngestionResult:
+    def ingest(
+        self, payload: EventIngest | Mapping[str, Any], *, commit: bool = True
+    ) -> IngestionResult:
+        # commit=False flushes inside a savepoint and leaves the transaction
+        # open, so batch callers (live feeds) commit once for many records.
         # Re-validating even EventIngest instances keeps a single validation
         # path for adapters that pass dictionaries.
         record = EventIngest.model_validate(payload)
@@ -150,12 +154,13 @@ class IngestionService:
         event_id = record.event_id or f"EVT-{fingerprint[:16].upper()}"
         event = build_event(record, event_id, fingerprint, ingested_at=now)
 
-        self.db.add(event)
         try:
-            self.db.commit()
+            with self.db.begin_nested():
+                self.db.add(event)
+                self.db.flush()
         except IntegrityError:
-            self.db.rollback()
-            # A concurrent insert may have won the unique fingerprint race.
+            # Savepoint rolled back; the session stays usable. A concurrent
+            # insert may have won the unique fingerprint race.
             existing = self._find_duplicate(record, fingerprint)
             if existing is None:
                 raise
@@ -166,6 +171,8 @@ class IngestionService:
                 message="Event already ingested; the original record was preserved.",
             )
 
+        if commit:
+            self.db.commit()
         return IngestionResult(
             status=IngestionStatus.created,
             event_id=event.event_id,

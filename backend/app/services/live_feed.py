@@ -1,7 +1,8 @@
 """Live ingestion from public threat feeds, pushed over SSE.
 
-Feeds: CINSScore + Tor exit lists (plain IPv4) and the abuse.ch Feodo
-Tracker C2 blocklist (CSV with malware/port/status). Records go through
+Feeds: plain-IPv4 lists (CINSScore, Tor exit list, Emerging Threats
+compromised IPs, Firehol CI Army ipset, Blocklist.de all-drone list) and the
+abuse.ch Feodo Tracker C2 blocklist (CSV with malware/port/status). Records go through
 the normal validated ingestion path; new IPs are best-effort enriched
 with coordinates/ASN (ip-api batch) and, when ABUSEIPDB_API_KEY is set,
 AbuseIPDB confidence scores that drive severity. Feed rows carry no
@@ -62,6 +63,27 @@ FEEDS: tuple[tuple[str, str, str, EventCategory, str], ...] = (
         "https://check.torproject.org/torbulkexitlist",
         EventCategory.scanning,
         "Tor exit node IP observed in the Tor bulk exit list.",
+    ),
+    (
+        "emerging-threats-compromised",
+        "Emerging Threats Compromised IPs",
+        "https://rules.emergingthreats.net/blockrules/compromised-ips.txt",
+        EventCategory.scanning,
+        "IP on the Emerging Threats compromised-IPs blockrule list.",
+    ),
+    (
+        "firehol-ciarmy",
+        "Firehol CI Army",
+        "https://iplists.firehol.org/files/ciarmy.ipset",
+        EventCategory.scanning,
+        "IP in the Firehol CI Army ipset (sources attacking servers monitored by CI Army).",
+    ),
+    (
+        "blocklist-de",
+        "Blocklist.de All Drone IPs",
+        "https://lists.blocklist.de/lists/all.txt",
+        EventCategory.scanning,
+        "IP on the Blocklist.de all-drone list (mail/server attackers reported by fail2ban-style sensors).",
     ),
 )
 
@@ -236,28 +258,43 @@ def _fetch(url: str) -> str:
         return _read_capped(response).decode("utf-8", errors="replace")
 
 
-def fetch_geo(ips: list[str]) -> dict[str, dict[str, Any]]:
-    """Best-effort ip-api batch geolocation + ASN. {} on any failure."""
-    if not ips:
-        return {}
-    try:
-        body = json.dumps(ips).encode()
-        request = urllib.request.Request(
-            "http://ip-api.com/batch?fields=status,message,query,country,countryCode,city,lat,lon,as",
-            data=body,
-            headers={"Content-Type": "application/json", "User-Agent": "ORBITAL-live-feed/1.0"},
-            method="POST",
-        )
-        with urllib.request.urlopen(request, timeout=30) as response:
-            rows = json.loads(_read_capped(response).decode("utf-8", errors="replace"))
-    except Exception:
-        return {}
-    if not isinstance(rows, list):
-        return {}
+# ip-api free batch endpoint: at most 100 IPs per request.
+_GEO_BATCH_SIZE = 100
+
+
+def fetch_geo(ips: list[str], api_key: str | None = None) -> dict[str, dict[str, Any]]:
+    """Best-effort ip-api batch geolocation + ASN. {} on any failure.
+
+    The free endpoint is HTTP-only; with a pro key (Settings.ip_api_pro_key)
+    the same call goes over HTTPS. Geo results are display-only: they never
+    drive severity or confidence, which come from scores/feed overlap.
+    """
+    geo_url = (
+        f"https://pro.ip-api.com/batch?key={urllib.parse.quote(api_key, safe='')}"
+        if api_key
+        else "http://ip-api.com/batch"
+    )
+    geo_url += "?fields=status,message,query,country,countryCode,city,lat,lon,as"
     geo: dict[str, dict[str, Any]] = {}
-    for row in rows or []:
-        if isinstance(row, dict) and row.get("status") == "success" and row.get("query"):
-            geo[row["query"]] = row
+    for start in range(0, len(ips), _GEO_BATCH_SIZE):
+        chunk = ips[start : start + _GEO_BATCH_SIZE]
+        try:
+            body = json.dumps(chunk).encode()
+            request = urllib.request.Request(
+                geo_url,
+                data=body,
+                headers={"Content-Type": "application/json", "User-Agent": "ORBITAL-live-feed/1.0"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                rows = json.loads(_read_capped(response).decode("utf-8", errors="replace"))
+        except Exception:
+            continue  # One failed chunk must not lose the others.
+        if not isinstance(rows, list):
+            continue
+        for row in rows or []:
+            if isinstance(row, dict) and row.get("status") == "success" and row.get("query"):
+                geo[row["query"]] = row
     return geo
 
 
@@ -329,6 +366,91 @@ def _asn(row: dict[str, Any] | None) -> str | None:
     return token if _ASN_RE.fullmatch(token) else None
 
 
+def _live_event_id(source_id: str, ip: str) -> str:
+    return f"live-{hashlib.sha256(f'{source_id}:{ip}'.encode()).hexdigest()[:16]}"
+
+
+def _feodo_event_id(ip: str, first_seen: datetime) -> str:
+    return "live-feodo-" + hashlib.sha256(
+        f"{ip}:{first_seen.isoformat()}".encode()
+    ).hexdigest()[:16]
+
+
+def filter_unseen_ips(
+    db: Session, feed: tuple[str, str, str, EventCategory, str], ips: list[str]
+) -> list[str]:
+    """IPs with no record for this feed yet (by event_id or source_reference).
+
+    Runs before enrichment so restarts don't pay geo/AbuseIPDB lookups for
+    IPs the database already holds.
+    """
+    if not ips:
+        return []
+    source_id = feed[0]
+    known_refs = set(
+        db.scalars(
+            select(ThreatEvent.source_reference).where(
+                ThreatEvent.source_id == source_id,
+                ThreatEvent.source_reference.in_(ips),
+            )
+        )
+    )
+    known_ids = set(
+        db.scalars(
+            select(ThreatEvent.event_id).where(
+                ThreatEvent.event_id.in_([_live_event_id(source_id, ip) for ip in ips])
+            )
+        )
+    )
+    return [
+        ip
+        for ip in ips
+        if ip not in known_refs and _live_event_id(source_id, ip) not in known_ids
+    ]
+
+
+def filter_unseen_feodo_records(
+    db: Session, records: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Feodo records with no stored event yet (by event_id or source_reference)."""
+    if not records:
+        return []
+    refs = [f"{r['ip']}:{r['first_seen'].isoformat()}" for r in records]
+    known_refs = set(
+        db.scalars(
+            select(ThreatEvent.source_reference).where(
+                ThreatEvent.source_id == FEODO_FEED[0],
+                ThreatEvent.source_reference.in_(refs),
+            )
+        )
+    )
+    known_ids = set(
+        db.scalars(
+            select(ThreatEvent.event_id).where(
+                ThreatEvent.event_id.in_(
+                    [_feodo_event_id(r["ip"], r["first_seen"]) for r in records]
+                )
+            )
+        )
+    )
+    return [
+        r
+        for r, ref in zip(records, refs, strict=True)
+        if ref not in known_refs
+        and _feodo_event_id(r["ip"], r["first_seen"]) not in known_ids
+    ]
+
+
+def _filter_with_session(feed, ips):  # noqa: ANN001, ANN202
+    with SessionLocal() as db:
+        return filter_unseen_ips(db, feed, ips)
+
+
+def _filter_feodo_with_session(records):  # noqa: ANN001, ANN202
+    with SessionLocal() as db:
+        return filter_unseen_feodo_records(db, records)
+
+
 def _ensure_source(db: Session, source_id: str, name: str, url: str) -> None:
     if db.get(Source, source_id) is None:
         db.add(
@@ -375,7 +497,7 @@ def ingest_ips(
     service = IngestionService(db, clock=lambda: now)
     created: list[dict[str, Any]] = []
     for ip in ips:
-        event_id = f"live-{hashlib.sha256(f'{source_id}:{ip}'.encode()).hexdigest()[:16]}"
+        event_id = _live_event_id(source_id, ip)
         tags = ["live-feed"]
         if ip in overlap_ips:
             tags.append("multi-feed")
@@ -402,7 +524,8 @@ def ingest_ips(
                     location=_geo_location(geo_by_ip.get(ip)),
                     tags=tags,
                     data_origin=DataOrigin.public_intel,
-                )
+                ),
+                commit=False,
             )
         except (ValidationError, FutureEventError):
             logger.warning("Skipping invalid live IP ip=%s", ip)
@@ -412,6 +535,7 @@ def ingest_ips(
         payload = _created_event(db, result.event_id)
         if payload is not None:
             created.append(payload)
+    db.commit()  # One commit for the whole batch (per-record flushes above).
     return created
 
 
@@ -431,10 +555,7 @@ def ingest_feodo_records(
     for record in records:
         ip = record["ip"]
         first_seen: datetime = record["first_seen"]
-        event_id = (
-            "live-feodo-"
-            + hashlib.sha256(f"{ip}:{first_seen.isoformat()}".encode()).hexdigest()[:16]
-        )
+        event_id = _feodo_event_id(ip, first_seen)
         score = scores.get(ip)
         severity = score_to_severity(score) if score is not None else (
             Severity.high if record["status"] == "online" else Severity.medium
@@ -471,7 +592,8 @@ def ingest_feodo_records(
                     location=_geo_location(geo_by_ip.get(ip)),
                     tags=["live-feed", malware_tag] if malware_tag else ["live-feed"],
                     data_origin=DataOrigin.public_intel,
-                )
+                ),
+                commit=False,
             )
         except (ValidationError, FutureEventError):
             # One bad feed record must not abort the rest of the batch.
@@ -482,6 +604,7 @@ def ingest_feodo_records(
         payload = _created_event(db, result.event_id)
         if payload is not None:
             created.append(payload)
+    db.commit()  # One commit for the whole batch (per-record flushes above).
     return created
 
 
@@ -536,10 +659,17 @@ async def poll_live_feeds(settings: Settings) -> None:
                 _health_update(source_id, status="ok", last_created=0)
                 continue
             try:
-                geo = await asyncio.to_thread(fetch_geo, batch)
-                scores = await _scores_for(batch, settings)
+                # Skip enrichment for IPs already stored (e.g. after a restart
+                # cleared the in-memory seen set); they will never be created.
+                unknown = await asyncio.to_thread(_filter_with_session, feed, batch)
+                if not unknown:
+                    seen[source_id].update(batch)
+                    _health_update(source_id, status="ok", last_created=0)
+                    continue
+                geo = await asyncio.to_thread(fetch_geo, unknown, settings.ip_api_pro_key)
+                scores = await _scores_for(unknown, settings)
                 created = await asyncio.to_thread(
-                    _ingest_with_session, feed, batch, geo, overlap, scores
+                    _ingest_with_session, feed, unknown, geo, overlap, scores
                 )
             except Exception as exc:
                 logger.warning("Live feed ingest failed feed=%s exc_type=%s", source_id, type(exc).__name__)
@@ -567,11 +697,16 @@ async def poll_live_feeds(settings: Settings) -> None:
             ]
             batch = fresh[:MAX_NEW_PER_FEED_PER_POLL]
             if batch:
-                geo = await asyncio.to_thread(fetch_geo, [r["ip"] for r in batch])
-                scores = await _scores_for([r["ip"] for r in batch], settings)
-                created = await asyncio.to_thread(
-                    _ingest_feodo_with_session, batch, geo, scores
-                )
+                unknown = await asyncio.to_thread(_filter_feodo_with_session, batch)
+                created: list[dict[str, Any]] = []
+                if unknown:
+                    geo = await asyncio.to_thread(
+                        fetch_geo, [r["ip"] for r in unknown], settings.ip_api_pro_key
+                    )
+                    scores = await _scores_for([r["ip"] for r in unknown], settings)
+                    created = await asyncio.to_thread(
+                        _ingest_feodo_with_session, unknown, geo, scores
+                    )
                 # Mark seen only after success, only for the attempted batch.
                 feodo_seen.intersection_update(
                     f"{r['ip']}:{r['first_seen'].isoformat()}" for r in records
